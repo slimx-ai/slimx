@@ -5,7 +5,7 @@ import json
 import os
 from typing import Dict, Optional, Sequence
 
-from ._cancellation import cancellable_async_client
+from ._cancellation import check_stream_cancelled, cancellable_async_client
 
 import httpx
 
@@ -94,6 +94,7 @@ class AnthropicAsyncProvider(Provider):
     async def astream(self, req, *, tools: Sequence[ToolSpec] = (), timeout: Optional[float] = None):
         payload = _build_payload(req, tools, stream=True)
         url = f"{self.base_url}/v1/messages"
+        completed = False
         decoder = _StreamDecoder()
         async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
             async with c.stream("POST", url, headers=self._headers(), json=payload) as r:
@@ -108,5 +109,7 @@ class AnthropicAsyncProvider(Provider):
                     for event in decoder.feed(obj):
                         yield event
                     if _StreamDecoder.is_done(obj):
+                        completed = True
                         break
+        check_stream_cancelled(req, completed)
         yield StreamEvent.done()

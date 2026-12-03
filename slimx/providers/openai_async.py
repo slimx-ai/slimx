@@ -2,7 +2,7 @@ import json
 import os
 from typing import Dict, Optional, Sequence
 
-from ._cancellation import cancellable_async_client
+from ._cancellation import check_stream_cancelled, cancellable_async_client
 
 import httpx
 
@@ -135,6 +135,7 @@ class OpenAIAsyncProvider(Provider):
         payload = build_payload(req, tools, stream=True, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
         acc = StreamToolAccumulator()
+        completed = False
         async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout)) as c:
             async with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
@@ -142,14 +143,17 @@ class OpenAIAsyncProvider(Provider):
                     raise_for_status(r.status_code, body)
                 async for chunk in aiter_sse_data(r.aiter_bytes()):
                     if chunk == "[DONE]":
+                        completed = True
                         break
                     try:
                         obj = json.loads(chunk)
                     except Exception:
                         continue
+                    completed = completed or any(c.get("finish_reason") is not None for c in obj.get("choices", []))
                     event = text_delta_from_chunk(obj, acc)
                     if event is not None:
                         yield event
+        check_stream_cancelled(req, completed)
         for event in acc.events():
             yield event
         yield StreamEvent.done()
@@ -159,6 +163,7 @@ class OpenAIAsyncProvider(Provider):
             req, tools, stream=True, caps=self.capabilities, provider=self.name
         )
         url = f"{self.base_url}/responses"
+        completed = False
         translator = ResponsesStreamTranslator(
             provider=self.name, model=req.model, operation=operation_for_options(req.image_generation)
         )
@@ -169,12 +174,15 @@ class OpenAIAsyncProvider(Provider):
                     raise_for_status(r.status_code, body)
                 async for chunk in aiter_sse_data(r.aiter_bytes()):
                     if chunk == "[DONE]":
+                        completed = True
                         break
                     try:
                         obj = json.loads(chunk)
                     except Exception:
                         continue
+                    completed = completed or obj.get("type") in ("response.completed", "response.incomplete")
                     for event in translator.feed(obj):
                         yield event
+        check_stream_cancelled(req, completed)
         for event in translator.finish():
             yield event

@@ -5,7 +5,7 @@ import json
 import os
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from ._cancellation import cancellable_client
+from ._cancellation import check_stream_cancelled, cancellable_client
 
 import httpx
 
@@ -96,6 +96,7 @@ class AnthropicProvider(Provider):
     ) -> Iterable[StreamEvent]:
         payload = _build_payload(req, tools, stream=True)
         url = f"{self.base_url}/v1/messages"
+        completed = False
         decoder = _StreamDecoder()
         with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
@@ -110,7 +111,9 @@ class AnthropicProvider(Provider):
                     for event in decoder.feed(obj):
                         yield event
                     if _StreamDecoder.is_done(obj):
+                        completed = True
                         break
+        check_stream_cancelled(req, completed)
         yield StreamEvent.done()
 
 

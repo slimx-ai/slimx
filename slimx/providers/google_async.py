@@ -5,7 +5,7 @@ import json
 import os
 from typing import Optional, Sequence
 
-from ._cancellation import cancellable_async_client
+from ._cancellation import check_stream_cancelled, cancellable_async_client
 
 import httpx
 
@@ -139,6 +139,7 @@ class GoogleAsyncProvider(Provider):
     ):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
+        completed = False
 
         async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
             async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
@@ -157,10 +158,12 @@ class GoogleAsyncProvider(Provider):
                     except Exception:
                         continue
 
+                    completed = completed or any(c.get("finishReason") for c in data.get("candidates", []))
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 
                     for tool_call in _extract_tool_calls(data):
                         yield StreamEvent.tool(tool_call, raw=data)
 
+        check_stream_cancelled(req, completed)
         yield StreamEvent.done()

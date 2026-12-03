@@ -180,3 +180,24 @@ def test_cancel_event_kwarg_never_leaks_into_model_calls():
     item = res.results[0]
     assert item.ok and item.result is not None
     assert item.result.text == "answer:a"
+
+
+def test_judge_receives_cancellation_without_losing_candidates(monkeypatch):
+    import threading
+    from slimx.errors import RequestCancelled
+
+    event = threading.Event()
+    original = _PTestProvider.chat
+
+    def chat(self, req, **kwargs):
+        if req.model == "judge":
+            assert req.cancel_event is event
+            event.set()
+            raise RequestCancelled()
+        return original(self, req, **kwargs)
+
+    monkeypatch.setattr(_PTestProvider, "chat", chat)
+    result = parallel(["ptest:a"], mode="judge", judge="ptest:judge")("test", cancel_event=event)
+    assert result.results[0].ok
+    assert result.winner is not None and "RequestCancelled" in (result.winner.error or "")
+    assert result.text is None

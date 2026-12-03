@@ -241,7 +241,7 @@ class Parallel:
         judge_str = self._judge_string or ""
         jprovider = _parse_model(judge_str)[0]
         try:
-            jres = self._judge_model(judge_prompt)
+            jres = self._judge_model(judge_prompt, **({"cancel_event": cancel_event} if cancel_event is not None else {}))
             winner = ParallelItem(
                 provider=jprovider,
                 model=judge_str,

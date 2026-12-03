@@ -18,6 +18,13 @@ def check_cancelled(event):
         raise RequestCancelled(dispatched=False)
 
 
+def check_stream_cancelled(req, completed):
+    """Clean transport EOF is not completion when cancellation interrupted a stream."""
+    event = getattr(req, "cancel_event", None)
+    if not completed and event is not None and event.is_set():
+        raise RequestCancelled()
+
+
 @contextmanager
 def cancellable_client(req, client):
     event = getattr(req, "cancel_event", None)

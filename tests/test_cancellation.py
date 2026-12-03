@@ -14,8 +14,8 @@ from slimx.errors import RequestCancelled
 
 
 @pytest.mark.parametrize('asynchronous', [False, True])
-@pytest.mark.parametrize('phase', ['headers', 'inference', 'stream'])
-def test_cancel_interrupts_owned_request_and_server_work(asynchronous, phase):
+@pytest.mark.parametrize('provider,phase', [('ollama', p) for p in ['headers', 'inference', 'stream']] + [(p, 'stream') for p in ['openai', 'anthropic', 'google']])
+def test_cancel_interrupts_owned_request_and_server_work(asynchronous, provider, phase):
     entered, terminated, cancel = (threading.Event() for _ in range(3))
     calls = []
 
@@ -28,7 +28,12 @@ def test_cancel_interrupts_owned_request_and_server_work(asynchronous, phase):
             if phase != 'headers':
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"message":{"content":"partial"},"done":false}\n')
+                self.wfile.write({
+                    'ollama': b'{"message":{"content":"partial"},"done":false}\n',
+                    'openai': b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+                    'anthropic': b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n',
+                    'google': b'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n',
+                }[provider])
                 self.wfile.flush()
             entered.set()
             # This deterministic provider does work until its own request disconnects.
@@ -42,7 +47,7 @@ def test_cancel_interrupts_owned_request_and_server_work(asynchronous, phase):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     model: Any = (allm if asynchronous else llm)(
-        'ollama:fixture', provider_kwargs={'base_url': f'http://127.0.0.1:{server.server_port}'},
+        f'{provider}:fixture', provider_kwargs={'base_url': f'http://127.0.0.1:{server.server_port}', 'api_key': 'synthetic'},
         retries=3, timeout=30,
     )
     errors = []
