@@ -12,7 +12,7 @@ from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
 from .base import Provider, ProviderCapabilities
-from .ollama import _response_failure, _parse_tool_calls, _payload, _stream_events, _timeout, _timeout_message
+from .ollama import _validate_response_frame, _response_failure, _parse_tool_calls, _payload, _stream_events, _timeout, _timeout_message
 
 
 class OllamaAsyncProvider(Provider):
@@ -67,6 +67,7 @@ class OllamaAsyncProvider(Provider):
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
                     async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
+                        _validate_response_frame(obj)
                         if obj.get("error"):
                             raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
@@ -120,6 +121,7 @@ class OllamaAsyncProvider(Provider):
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
                     async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
+                        _validate_response_frame(obj)
                         if obj.get("error"):
                             raise _response_failure(obj)
                         for event in _stream_events(obj):

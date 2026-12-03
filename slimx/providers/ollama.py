@@ -71,6 +71,7 @@ class OllamaProvider(Provider):
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
                     for obj in iter_ndjson(response.iter_bytes(), strict=True):
+                        _validate_response_frame(obj)
                         if obj.get("error"):
                             raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
@@ -130,6 +131,7 @@ class OllamaProvider(Provider):
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
                     for obj in iter_ndjson(response.iter_bytes(), strict=True):
+                        _validate_response_frame(obj)
                         if obj.get("error"):
                             raise _response_failure(obj)
                         yield from _stream_events(obj)
@@ -231,6 +233,39 @@ def _ollama_user_message(message: Message) -> Dict[str, Any]:
     if images:
         msg["images"] = images
     return msg
+
+
+def _validate_response_frame(obj: Dict[str, Any]) -> None:
+    """Reject malformed consumed fields before they can become source or terminal evidence."""
+    def invalid() -> None:
+        raise NDJSONDecodeError("Invalid Ollama response frame.")
+
+    if "error" in obj and (not isinstance(obj["error"], str) or not obj["error"].strip()):
+        invalid()
+    if "done" in obj and not isinstance(obj["done"], bool):
+        invalid()
+    for key in ("prompt_eval_count", "eval_count"):
+        if key in obj and (type(obj[key]) is not int or obj[key] < 0):
+            invalid()
+    if "message" not in obj:
+        return
+    message = obj["message"]
+    if not isinstance(message, dict):
+        invalid()
+    if "content" in message and not isinstance(message["content"], str):
+        invalid()
+    if "tool_calls" in message:
+        calls = message["tool_calls"]
+        if not isinstance(calls, list):
+            invalid()
+        for call in calls:
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                invalid()
+            function = call["function"]
+            if not isinstance(function.get("name"), str) or not function["name"]:
+                invalid()
+            if "arguments" in function and not isinstance(function["arguments"], (dict, str)):
+                invalid()
 
 
 def _response_failure(

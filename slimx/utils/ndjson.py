@@ -12,9 +12,9 @@ class NDJSONDecodeError(ValueError):
     """A strict response contained a malformed frame."""
 
 
-def _loads(line: str, strict: bool = False):
+def _loads(line: bytes, strict: bool = False):
     try:
-        obj = json.loads(line)
+        obj = json.loads(line if strict else line.decode("utf-8", errors="replace"))
         if strict and not isinstance(obj, dict):
             raise ValueError("expected an object")
         return obj
@@ -33,12 +33,12 @@ def iter_ndjson(byte_iter, *, strict=False):
             s = line.strip()
             if not s:
                 continue
-            obj = _loads(s.decode("utf-8", errors="replace"), strict=strict)
+            obj = _loads(s, strict=strict)
             if obj is not None:
                 yield obj
     tail = buf.strip()
     if tail:
-        obj = _loads(tail.decode("utf-8", errors="replace"), strict=strict)
+        obj = _loads(tail, strict=strict)
         if obj is not None:
             yield obj
 
@@ -52,11 +52,11 @@ async def aiter_ndjson(byte_iter, *, strict=False):
             s = line.strip()
             if not s:
                 continue
-            obj = _loads(s.decode("utf-8", errors="replace"), strict=strict)
+            obj = _loads(s, strict=strict)
             if obj is not None:
                 yield obj
     tail = buf.strip()
     if tail:
-        obj = _loads(tail.decode("utf-8", errors="replace"), strict=strict)
+        obj = _loads(tail, strict=strict)
         if obj is not None:
             yield obj

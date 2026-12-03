@@ -346,6 +346,12 @@ def test_model_request_context_reaches_every_ollama_http_body():
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("tail", [
     b'{"done":tr',
+    b'{"message":{"content":"source\xff"}}\n{"done":true}\n',
+    b'{"message":42}\n{"done":true}\n',
+    b'{"message":{"content":42}}\n{"done":true}\n',
+    b'{"message":{"tool_calls":[42]}}\n{"done":true}\n',
+    b'{"error":42}\n',
+    b'{"eval_count":"bad","done":true}\n',
     b'not-json\n{"done":true}\n',
     b'[]\n{"done":true}\n',
 ])
