@@ -140,6 +140,8 @@ class GoogleAsyncProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
         completed = False
+        finished = set()
+        expected = payload.get("generationConfig", {}).get("candidateCount", 1)
 
         async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
             async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
@@ -158,7 +160,8 @@ class GoogleAsyncProvider(Provider):
                     except Exception:
                         continue
 
-                    completed = completed or any(c.get("finishReason") for c in data.get("candidates", []))
+                    finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
+                    completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 

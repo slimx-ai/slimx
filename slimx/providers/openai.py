@@ -173,7 +173,6 @@ class OpenAIProvider(Provider):
                         obj = json.loads(chunk)
                     except Exception:
                         continue
-                    completed = completed or any(c.get("finish_reason") is not None for c in obj.get("choices", []))
                     event = text_delta_from_chunk(obj, acc)
                     if event is not None:
                         yield event

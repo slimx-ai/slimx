@@ -153,3 +153,39 @@ def test_cancel_during_retry_backoff_preserves_unknown_send():
     assert calls == [1]
     assert caught.value.provider_execution_started
     assert not caught.value.provider_execution_completed
+
+
+@pytest.mark.parametrize("provider", ["openai", "google"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_one_finished_candidate_does_not_confirm_all(monkeypatch, provider, asynchronous):
+    from slimx.low.types import ChatRequest
+    from slimx.messages import Message
+
+    cancel = threading.Event()
+    body = {
+        "openai": b'data: {"choices":[{"index":0,"delta":{"content":"first"},"finish_reason":"stop"}]}\n\n',
+        "google": b'data: {"candidates":[{"index":0,"content":{"parts":[{"text":"first"}]},"finishReason":"STOP"}]}\n\n',
+    }[provider]
+
+    def reply(*args):
+        cancel.set()
+        return httpx.Response(200, content=body)
+
+    async def areply(*args):
+        return reply(*args)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reply)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", areply)
+    model: Any = (allm if asynchronous else llm)(f"{provider}:fixture", provider_kwargs={"api_key":"synthetic"})
+    options = {"n": 2} if provider == "openai" else {"generationConfig": {"candidateCount": 2}}
+
+    request = ChatRequest(model="fixture", messages=[Message.user("test")], extra=options, cancel_event=cancel)
+
+    async def consume():
+        return [event async for event in model._client.astream(request)]
+
+    with pytest.raises(RequestCancelled):
+        if asynchronous:
+            asyncio.run(consume())
+        else:
+            list(model._client.stream(request))
