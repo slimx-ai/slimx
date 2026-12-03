@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.7.4 (2026-12-03)
+
+- Ollama chat, JSON and streams require a valid completion record. Malformed frames and missing completion raise `ProviderResponseError` with termination unconfirmed; runtime error frames confirm a failed request ended. Blocking partial output is retained, and incomplete JSON cannot enter a repair turn. Sync and async behavior agree.
+- Confirmed runtime errors survive a cancellation race. Native parallel retains each failed slot’s exception and partial result for inspection, without making it eligible as a successful answer, winner or judge input.
+
 ## v1.7.3 (unreleased)
 
 - Per-call `cancel_event` stops new calls, retries, repairs and automatic tools, and interrupts built-in HTTP transports for chat, JSON and streams (sync and async). `RequestCancelled` distinguishes an unsent request from an interrupted request with an unconfirmed remote outcome. Ollama retains partial text; a received completion record and usage survive a cancellation race. Native parallel forwards the same signal to each slot.

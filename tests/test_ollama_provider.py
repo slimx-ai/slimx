@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+from slimx.errors import ProviderResponseError
+
 from slimx import Message, tool
 from slimx.low import ChatRequest
 from slimx.providers.ollama import OllamaProvider
@@ -55,6 +59,7 @@ def _make_client(chunks, captured):
 
         def stream(self, method, url, *, json):
             captured["json"] = json
+            captured.setdefault("calls", []).append(json)
             captured["url"] = url
             return FakeResponse()
 
@@ -245,22 +250,39 @@ def _stream_async(monkeypatch, chunks):
     return asyncio.run(collect())
 
 
-def test_ollama_stream_ends_with_the_runtime_completion_record_or_none(monkeypatch):
+def test_ollama_stream_requires_completion_and_distinguishes_terminal_error(monkeypatch):
     for collect in (_stream_sync, _stream_async):
         for ending, (chunks, types, completion) in _STREAM_ENDINGS.items():
-            events = collect(monkeypatch, chunks)
-            assert [event.type for event in events] == types, (collect.__name__, ending)
-            assert events[-1].raw == completion, (collect.__name__, ending)
-            assert events[0].text == "Hi"
+            if completion is not None:
+                events = collect(monkeypatch, chunks)
+                assert [event.type for event in events] == types
+                assert events[-1].raw == completion
+            else:
+                with pytest.raises(ProviderResponseError) as failed:
+                    collect(monkeypatch, chunks)
+                assert failed.value.termination_confirmed is (ending == "runtime error")
+                assert failed.value.partial_result.raw == (
+                    {"error": "CUDA error: out of memory"} if ending == "runtime error" else {}
+                )
 
 
-def test_ollama_stream_reports_a_runtime_error_line_as_an_error_event(monkeypatch):
-    chunks = _STREAM_ENDINGS["runtime error"][0]
-    for collect in (_stream_sync, _stream_async):
-        error = [event for event in collect(monkeypatch, chunks) if event.type == "error"]
-        assert len(error) == 1, collect.__name__
-        assert error[0].error == "CUDA error: out of memory"
-        assert error[0].raw == {"error": "CUDA error: out of memory"}
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("ending", ["cut short", "runtime error"])
+def test_ollama_blocking_keeps_partial_text_but_never_returns_incomplete_source(
+    monkeypatch, asynchronous, ending,
+):
+    chunks = _STREAM_ENDINGS[ending][0]
+    client = "AsyncClient" if asynchronous else "Client"
+    module = "ollama_async" if asynchronous else "ollama"
+    monkeypatch.setattr(f"slimx.providers.{module}.httpx.{client}", _make_client(chunks, {}))
+    req = ChatRequest(model="m", messages=[Message.user("hi")])
+    with pytest.raises(ProviderResponseError) as failed:
+        if asynchronous:
+            asyncio.run(OllamaAsyncProvider("http://x").achat(req))
+        else:
+            OllamaProvider("http://x").chat(req)
+    assert failed.value.partial_result.text == "Hi"
+    assert failed.value.termination_confirmed is (ending == "runtime error")
 
 
 def test_ollama_stream_keeps_tool_calls_and_stops_at_the_final_line(monkeypatch):
@@ -319,3 +341,38 @@ def test_model_request_context_reaches_every_ollama_http_body():
     for body in bodies:
         assert body["options"] == {"num_ctx": 16384, "num_predict": 4096}
         assert body["truncate"] is False and body["shift"] is False
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("tail", [
+    b'{"done":tr',
+    b'not-json\n{"done":true}\n',
+    b'[]\n{"done":true}\n',
+])
+def test_malformed_frames_cannot_silently_complete_source(monkeypatch, asynchronous, tail):
+    chunks = [b'{"message":{"content":"partial source"}}\n', tail]
+    module = "slimx.providers.ollama_async" if asynchronous else "slimx.providers.ollama"
+    monkeypatch.setattr(module + (".httpx.AsyncClient" if asynchronous else ".httpx.Client"), _make_client(chunks, {}))
+    request = ChatRequest(model="test", messages=[Message.user("build")])
+    provider = OllamaAsyncProvider("http://local") if asynchronous else OllamaProvider("http://local")
+    with pytest.raises(ProviderResponseError) as caught:
+        if asynchronous:
+            async def call():
+                return await provider.achat(request)
+            asyncio.run(call())
+        else:
+            provider.chat(request)
+    assert caught.value.termination_confirmed is False
+    assert caught.value.partial_result.text == "partial source"
+
+
+def test_incomplete_json_never_enters_a_repair_turn(monkeypatch):
+    from slimx import llm
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+
+    captured = {}
+    chunks = [b'{"message":{"content":"{broken"}}\n']
+    monkeypatch.setattr("slimx.providers.ollama.httpx.Client", _make_client(chunks, captured))
+    with pytest.raises(ProviderResponseError):
+        llm("ollama:test").json("return JSON", schema=schema, repair=2)
+    assert len(captured["calls"]) == 1

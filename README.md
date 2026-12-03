@@ -545,6 +545,14 @@ See `docs/` for more detailed documentation.
 
 ### Cancelling a request
 
+Ollama chat, JSON and streams require a valid `done: true` record. A malformed frame or
+missing record raises `slimx.errors.ProviderResponseError` with
+`termination_confirmed=False`; an Ollama error frame raises the same type with
+`termination_confirmed=True`. Neither is a completed answer or an automatic retry signal.
+Blocking partial output is inspectable through `partial_result`; stream consumers keep the
+chunks already delivered. Failed native parallel slots retain `exception` and
+`partial_result`, remain `ok=False`, and cannot become winners or judge inputs.
+
 Pass a `threading.Event` as the per-call `cancel_event` to `llm(...)(...)`, `.json(...)`,
 `.stream(...)` or their async equivalents. Setting it prevents further sends, repairs and
 automatic tool entry. Built-in providers interrupt the request's owned HTTP connection;

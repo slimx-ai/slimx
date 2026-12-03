@@ -14,6 +14,20 @@ class ToolExecutionError(SlimXError): ...
 class SchemaError(SlimXError): ...
 
 
+class ProviderResponseError(ProviderError):
+    """An incomplete provider response, with retained output and explicit terminal evidence.
+
+    A provider error frame confirms a failed request ended. EOF without a completion or error
+    frame does not. Neither permits treating partial text/tool calls as a completed result.
+    This error is deliberately outside the automatic transient retry policy.
+    """
+
+    def __init__(self, message: str, *, partial_result: "Result", termination_confirmed: bool):
+        super().__init__(message)
+        self.partial_result = partial_result
+        self.termination_confirmed = termination_confirmed
+
+
 class RequestCancelled(ProviderError):
     """The request was stopped locally; this is not a provider termination receipt."""
 

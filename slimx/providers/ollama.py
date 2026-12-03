@@ -9,11 +9,11 @@ import httpx
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from ..content import ImagePart, TextPart, guard_modalities, to_base64
-from ..errors import ProviderError, RequestCancelled
+from ..errors import ProviderError, ProviderResponseError, RequestCancelled
 from ..messages import Message
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, ToolCall, Usage
-from ..utils.ndjson import iter_ndjson
+from ..utils.ndjson import NDJSONDecodeError, iter_ndjson
 from .base import Provider, ProviderCapabilities
 
 
@@ -70,9 +70,9 @@ class OllamaProvider(Provider):
                         body = _read_response_text(response)
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
-                    for obj in iter_ndjson(response.iter_bytes()):
+                    for obj in iter_ndjson(response.iter_bytes(), strict=True):
                         if obj.get("error"):
-                            raise ProviderError(f"Ollama error: {obj['error']}")
+                            raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
                         message = obj.get("message") or {}
                         chunk = message.get("content") or ""
@@ -88,6 +88,9 @@ class OllamaProvider(Provider):
                 prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count")))
             raise
 
+        except NDJSONDecodeError as exc:
+            raise _response_failure(data, text_parts, raw_tool_calls) from exc
+
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=False)) from e
 
@@ -99,6 +102,8 @@ class OllamaProvider(Provider):
             prompt_tokens=data.get("prompt_eval_count"),
             completion_tokens=data.get("eval_count"),
         )
+        if data.get("done") is not True:
+            raise _response_failure(data, text_parts, raw_tool_calls)
         return Result(
             text="".join(text_parts),
             raw=data,
@@ -124,17 +129,24 @@ class OllamaProvider(Provider):
                         body = _read_response_text(response)
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
-                    for obj in iter_ndjson(response.iter_bytes()):
+                    for obj in iter_ndjson(response.iter_bytes(), strict=True):
+                        if obj.get("error"):
+                            raise _response_failure(obj)
                         yield from _stream_events(obj)
                         if obj.get("done") is True:
                             completion = obj
                             break
+
+        except NDJSONDecodeError as exc:
+            raise _response_failure({}) from exc
 
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=True)) from e
 
         if completion is None and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             raise RequestCancelled()
+        if completion is None:
+            raise _response_failure({})
         yield StreamEvent.done(raw=completion)
 
 
@@ -146,13 +158,10 @@ def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
     """The stream events one line of Ollama's ``/api/chat`` stream maps to.
 
     Ollama reports a failure that happens after the response has started as a line of its own,
-    ``{"error": "..."}``, which becomes an ``error`` event. Its final line (``"done": true``,
-    with ``done_reason`` and the token counts) is the runtime's completion record: the stream's
-    ``done`` event carries it as ``raw``, and carries ``None`` when the stream ended without it.
+    ``{"error": "..."}``, raises ProviderResponseError. Its final line (``"done": true``,
+    with ``done_reason`` and the token counts) is the runtime's completion record. Only a
+    completed stream yields ``done``; missing completion raises with termination unconfirmed.
     """
-    error = obj.get("error")
-    if error:
-        return [StreamEvent.err(str(error), raw=obj)]
     message = obj.get("message") or {}
     events: List[StreamEvent] = []
     chunk = message.get("content") or ""
@@ -222,6 +231,20 @@ def _ollama_user_message(message: Message) -> Dict[str, Any]:
     if images:
         msg["images"] = images
     return msg
+
+
+def _response_failure(
+    raw: Dict[str, Any], text: Sequence[str] = (), calls: Sequence[Dict[str, Any]] = (),
+) -> ProviderResponseError:
+    reported = raw.get("error")
+    return ProviderResponseError(
+        f"Ollama error: {reported}" if reported else "Ollama response ended without a completion record.",
+        partial_result=Result(
+            text="".join(text), raw=raw, tool_calls=_parse_tool_calls(calls),
+            usage=Usage(prompt_tokens=raw.get("prompt_eval_count"), completion_tokens=raw.get("eval_count")),
+        ),
+        termination_confirmed=bool(reported),
+    )
 
 
 def _messages_to_ollama(messages: Sequence[Message]) -> List[Dict[str, Any]]:
