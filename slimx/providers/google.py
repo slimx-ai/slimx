@@ -5,6 +5,8 @@ import json
 import os
 from typing import Any, Dict, Iterable, Optional, Sequence
 
+from ._cancellation import check_stream_cancelled, cancellable_client
+
 import httpx
 
 from ..content import (
@@ -118,7 +120,7 @@ class GoogleProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:generateContent"
 
-        with httpx.Client(timeout=timeout or 30.0) as client:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as client:
             response = client.post(url, headers=self._headers(), json=payload)
 
         _raise_for_status(response.status_code, response.text)
@@ -133,8 +135,11 @@ class GoogleProvider(Provider):
     ) -> Iterable[StreamEvent]:
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
+        completed = False
+        finished = set()
+        expected = payload.get("generationConfig", {}).get("candidateCount", 1)
 
-        with httpx.Client(timeout=timeout or 30.0) as client:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as client:
             with client.stream("POST", url, headers=self._headers(), json=payload) as response:
                 if response.status_code >= 400:
                     # Body must be read before access on a streamed response,
@@ -151,12 +156,15 @@ class GoogleProvider(Provider):
                     except Exception:
                         continue
 
+                    finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
+                    completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 
                     for tool_call in _extract_tool_calls(data):
                         yield StreamEvent.tool(tool_call, raw=data)
 
+        check_stream_cancelled(req, completed)
         yield StreamEvent.done()
 
 

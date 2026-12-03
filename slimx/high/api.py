@@ -3,7 +3,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Union
 
 from ..messages import Message
 from ..types import ImageGenerationOptions, ImageInput, Result, StreamEvent
-from ..errors import SchemaError, UnsupportedModalityError
+from ..errors import RequestCancelled, SchemaError, UnsupportedModalityError
 from ..schema import parse_json, schema_for, coerce_dataclass
 from ..tooling import ToolSpec
 from ..providers import get_provider
@@ -139,6 +139,7 @@ def _chat_request(
         image_generation=overrides.get("image_generation"),
         previous_response_id=overrides.get("previous_response_id"),
         tool_choice=overrides.get("tool_choice"),
+        cancel_event=overrides.get("cancel_event"),
     )
 
 
@@ -258,6 +259,7 @@ class Model:
     def json(self, prompt: PromptInput, *, schema: Any, repair: int = 0, **overrides: Any) -> Result:
         schema_dict, schema_type = _json_schema_parts(schema)
         messages = [Message.system(json_system_prompt(schema_dict))] + _messages_from(prompt, overrides)
+        previous = None
         for attempt in range(repair + 1):
             req = ChatRequest(
                 model=self._model,
@@ -265,9 +267,16 @@ class Model:
                 temperature=overrides.get("temperature", self._temperature),
                 max_tokens=overrides.get("max_tokens", self._max_tokens),
                 response_format="json_object",
+                cancel_event=overrides.get("cancel_event"),
                 extra={k: v for k, v in self._completion_options.items() if k != "response_format"} or None,
             )
-            res = self._client.chat(req, tools=self._tools, tool_runtime=self._tool_runtime)
+            try:
+                res = self._client.chat(req, tools=self._tools, tool_runtime=self._tool_runtime)
+            except RequestCancelled as exc:
+                if previous is not None and not exc.provider_execution_started:
+                    exc.retain_completed(previous)
+                raise
+            previous = res
             try:
                 res.data = _parse_into_schema(res.text, schema_type)
                 return res
@@ -365,6 +374,7 @@ class AsyncModel:
     async def json(self, prompt: PromptInput, *, schema: Any, repair: int = 0, **overrides: Any) -> Result:
         schema_dict, schema_type = _json_schema_parts(schema)
         messages = [Message.system(json_system_prompt(schema_dict))] + _messages_from(prompt, overrides)
+        previous = None
         for attempt in range(repair + 1):
             req = ChatRequest(
                 model=self._model,
@@ -372,9 +382,16 @@ class AsyncModel:
                 temperature=overrides.get("temperature", self._temperature),
                 max_tokens=overrides.get("max_tokens", self._max_tokens),
                 response_format="json_object",
+                cancel_event=overrides.get("cancel_event"),
                 extra={k: v for k, v in self._completion_options.items() if k != "response_format"} or None,
             )
-            res = await self._client.achat(req, tools=self._tools, tool_runtime=self._tool_runtime)
+            try:
+                res = await self._client.achat(req, tools=self._tools, tool_runtime=self._tool_runtime)
+            except RequestCancelled as exc:
+                if previous is not None and not exc.provider_execution_started:
+                    exc.retain_completed(previous)
+                raise
+            previous = res
             try:
                 res.data = _parse_into_schema(res.text, schema_type)
                 return res

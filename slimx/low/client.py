@@ -3,8 +3,10 @@ import time
 from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 from ..messages import Message
 from ..types import Result, StreamEvent
+from ..errors import RequestCancelled
 from ..tooling import ToolSpec, execute_tool
 from ..utils.retry import retry, async_retry
+from ..providers._cancellation import check_cancelled
 from ..providers.base import Provider
 from .types import ChatRequest, ImageEditRequest, ImageRequest
 
@@ -30,10 +32,11 @@ class Client:
         tool_map = {t.name: t for t in tools}
         started = time.perf_counter()
         snapshot = self._request_snapshot(req)
+        res = None
         self._fire("before_call", {"phase": "before_call", "provider": self.provider_name, "model": req.model})
 
         try:
-            res = retry(lambda: self.provider.chat(req, tools=tools, timeout=self.timeout), retries=self.retries)
+            res = retry(lambda: self.provider.chat(req, tools=tools, timeout=self.timeout), retries=self.retries, cancel_event=req.cancel_event)
 
             if tool_runtime != "auto" or not res.tool_calls or not tool_map:
                 return self._finish(res, req=req, started=started, steps=0, snapshot=snapshot)
@@ -48,6 +51,7 @@ class Client:
                     spec = tool_map.get(tc.name)
                     if not spec:
                         continue
+                    check_cancelled(req.cancel_event)
                     out = execute_tool(spec, tc.arguments)
                     messages.append(Message.tool(content=json.dumps(out), tool_call_id=tc.id or tc.name))
 
@@ -58,16 +62,20 @@ class Client:
                     max_tokens=req.max_tokens,
                     response_format=req.response_format,
                     extra=req.extra,
+                    cancel_event=req.cancel_event,
                 )
-                res = retry(lambda: self.provider.chat(req, tools=tools, timeout=self.timeout), retries=self.retries)
+                res = retry(lambda: self.provider.chat(req, tools=tools, timeout=self.timeout), retries=self.retries, cancel_event=req.cancel_event)
                 if not res.tool_calls:
                     break
             return self._finish(res, req=req, started=started, steps=steps, snapshot=snapshot)
         except Exception as e:
+            if isinstance(e, RequestCancelled) and not e.provider_execution_started and res is not None:
+                e.retain_completed(res)
             self._fire_error(req, started, e)
             raise
 
     def stream(self, req: ChatRequest, *, tools: Sequence[ToolSpec]=()) -> Iterable[StreamEvent]:
+        check_cancelled(req.cancel_event)
         return self.provider.stream(req, tools=tools, timeout=self.timeout)
 
     def inspect(self, req: ChatRequest, *, tools: Sequence[ToolSpec]=(), stream: bool=False):
@@ -143,12 +151,13 @@ class Client:
     async def achat(self, req: ChatRequest, *, tools: Sequence[ToolSpec]=(), tool_runtime: str="none", max_steps: int=6) -> Result:
         started = time.perf_counter()
         snapshot = self._request_snapshot(req)
+        res = None
         self._fire("before_call", {"phase": "before_call", "provider": self.provider_name, "model": req.model})
 
         try:
             res = await async_retry(
                 lambda: self.provider.achat(req, tools=tools, timeout=self.timeout),
-                retries=self.retries,
+                retries=self.retries, cancel_event=req.cancel_event,
             )
 
             tool_map = {t.name: t for t in tools}
@@ -164,6 +173,7 @@ class Client:
                     spec = tool_map.get(tc.name)
                     if not spec:
                         continue
+                    check_cancelled(req.cancel_event)
                     out = execute_tool(spec, tc.arguments)
                     messages.append(Message.tool(content=json.dumps(out), tool_call_id=tc.id or tc.name))
 
@@ -174,21 +184,25 @@ class Client:
                     max_tokens=req.max_tokens,
                     response_format=req.response_format,
                     extra=req.extra,
+                    cancel_event=req.cancel_event,
                 )
 
                 res = await async_retry(
                     lambda: self.provider.achat(req, tools=tools, timeout=self.timeout),
-                    retries=self.retries,
+                    retries=self.retries, cancel_event=req.cancel_event,
                 )
 
                 if not res.tool_calls:
                     break
             return self._finish(res, req=req, started=started, steps=steps, snapshot=snapshot)
         except Exception as e:
+            if isinstance(e, RequestCancelled) and not e.provider_execution_started and res is not None:
+                e.retain_completed(res)
             self._fire_error(req, started, e)
             raise
 
     async def astream(self, req: ChatRequest, *, tools: Sequence[ToolSpec]=()):
+        check_cancelled(req.cancel_event)
         async for ev in self.provider.astream(req, tools=tools, timeout=self.timeout):
             yield ev
 
