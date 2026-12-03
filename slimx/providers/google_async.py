@@ -5,6 +5,8 @@ import json
 import os
 from typing import Optional, Sequence
 
+from ._cancellation import cancellable_async_client
+
 import httpx
 
 from ..errors import ProviderAuthError
@@ -114,7 +116,7 @@ class GoogleAsyncProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:generateContent"
 
-        async with httpx.AsyncClient(timeout=timeout or 30.0) as client:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
             response = await client.post(url, headers=self._headers(), json=payload)
 
         _raise_for_status(response.status_code, response.text)
@@ -138,7 +140,7 @@ class GoogleAsyncProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
 
-        async with httpx.AsyncClient(timeout=timeout or 30.0) as client:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
             async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
                 body = ""
                 if response.status_code >= 400:

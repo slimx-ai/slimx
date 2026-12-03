@@ -2,10 +2,12 @@
 
 import os
 
+from ._cancellation import cancellable_async_client
+
 import httpx
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..errors import ProviderError
+from ..errors import ProviderError, RequestCancelled
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import aiter_ndjson
@@ -58,7 +60,7 @@ class OllamaAsyncProvider(Provider):
         data: Dict[str, Any] = {}
 
         try:
-            async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
+            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout))) as client:
                 async with client.stream("POST", url, json=payload) as response:
                     if response.status_code >= 400:
                         body = await _aread_response_text(response)
@@ -77,9 +79,18 @@ class OllamaAsyncProvider(Provider):
                         if obj.get("done") is True:
                             break
 
+        except RequestCancelled as exc:
+            exc.partial_result = Result(text="".join(text_parts), raw=data, usage=Usage(
+                prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count")))
+            raise
+
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=False)) from e
 
+        if data.get("done") is not True and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
+            exc = RequestCancelled()
+            exc.partial_result = Result(text="".join(text_parts), raw=data)
+            raise exc
         usage = Usage(
             prompt_tokens=data.get("prompt_eval_count"),
             completion_tokens=data.get("eval_count"),
@@ -97,7 +108,7 @@ class OllamaAsyncProvider(Provider):
         completion: Optional[Dict[str, Any]] = None
 
         try:
-            async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
+            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout))) as client:
                 async with client.stream("POST", url, json=payload) as response:
                     if response.status_code >= 400:
                         body = await _aread_response_text(response)
@@ -113,6 +124,8 @@ class OllamaAsyncProvider(Provider):
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=True)) from e
 
+        if completion is None and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
+            raise RequestCancelled()
         yield StreamEvent.done(raw=completion)
 
 

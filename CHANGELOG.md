@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.3 (unreleased)
+
+- Per-call `cancel_event` stops new calls, retries, repairs and automatic tools, and interrupts built-in HTTP transports for chat, JSON and streams (sync and async). `RequestCancelled` distinguishes an unsent request from an interrupted request with an unconfirmed remote outcome. Ollama retains partial text; a received completion record and usage survive a cancellation race. Native parallel forwards the same signal to each slot.
+
 ## v1.7.2 (unreleased)
 
 - Ollama supports bounded per-call context through model completion options `num_ctx`, `truncate` and `shift` across chat, streaming and structured repairs. Sync and async chat propagate runtime error frames. `json_system_prompt` exposes the structured system message for input accounting.

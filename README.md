@@ -541,3 +541,22 @@ This repository includes GitHub Actions for:
 * Docs deployment to GitHub Pages (`docs.yml`)
 
 See `docs/` for more detailed documentation.
+
+
+### Cancelling a request
+
+Pass a `threading.Event` as the per-call `cancel_event` to `llm(...)(...)`, `.json(...)`,
+`.stream(...)` or their async equivalents. Setting it prevents further sends, repairs and
+automatic tool entry. Built-in providers interrupt the request's owned HTTP connection;
+async transports cancel only their own task. Native parallel forwards the same signal.
+The event never enters the provider payload or request snapshot.
+
+`slimx.errors.RequestCancelled` is not retried. Its `provider_execution_started` distinguishes
+an unsent request from a possible send; `partial_result` retains received Ollama chat text.
+A complete response that wins the race keeps its result and usage. Third-party providers must
+implement transport interruption themselves; the client still prevents subsequent work.
+
+A disconnected HTTP request is **not** proof that a remote model stopped computing. A caller
+must retain unresolved runtime ownership until a provider receipt or its existing governed
+recovery establishes termination. Cancellation does not unload models, stop other requests,
+or restart shared runtimes. DNS/connect setup can remain bounded by the connect timeout.

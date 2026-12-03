@@ -56,6 +56,8 @@ class ChatRequest:
     max_tokens: Optional[int] = None
     response_format: Optional[str] = None
     extra: Optional[Dict[str, Any]] = None
+    # Host control only: never serialized or forwarded as a provider parameter.
+    cancel_event: Optional[Any] = None
     # Hosted image-generation tool config. When set, OpenAI-shaped providers route
     # the call to the Responses API (/responses) instead of /chat/completions and
     # expose the model the `image_generation` tool. None keeps the classic path.

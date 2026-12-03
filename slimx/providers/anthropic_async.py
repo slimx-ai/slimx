@@ -5,6 +5,8 @@ import json
 import os
 from typing import Dict, Optional, Sequence
 
+from ._cancellation import cancellable_async_client
+
 import httpx
 
 from ..errors import ProviderAuthError
@@ -84,7 +86,7 @@ class AnthropicAsyncProvider(Provider):
     ) -> Result:
         payload = _build_payload(req, tools)
         url = f"{self.base_url}/v1/messages"
-        async with httpx.AsyncClient(timeout=timeout or 30.0) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
             r = await c.post(url, headers=self._headers(), json=payload)
         _raise_for_status(r.status_code, r.text)
         return _parse_response(r.json())
@@ -93,7 +95,7 @@ class AnthropicAsyncProvider(Provider):
         payload = _build_payload(req, tools, stream=True)
         url = f"{self.base_url}/v1/messages"
         decoder = _StreamDecoder()
-        async with httpx.AsyncClient(timeout=timeout or 30.0) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
             async with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     body = (await r.aread()).decode("utf-8", errors="replace")

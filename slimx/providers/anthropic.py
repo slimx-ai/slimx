@@ -5,6 +5,8 @@ import json
 import os
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ._cancellation import cancellable_client
+
 import httpx
 
 from ..content import DocumentPart, ImagePart, TextPart, guard_modalities, to_base64
@@ -84,7 +86,7 @@ class AnthropicProvider(Provider):
     def chat(self, req, *, tools: Sequence[ToolSpec] = (), timeout: Optional[float] = None) -> Result:
         payload = _build_payload(req, tools)
         url = f"{self.base_url}/v1/messages"
-        with httpx.Client(timeout=timeout or 30.0) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
             r = c.post(url, headers=self._headers(), json=payload)
         _raise_for_status(r.status_code, r.text)
         return _parse_response(r.json())
@@ -95,7 +97,7 @@ class AnthropicProvider(Provider):
         payload = _build_payload(req, tools, stream=True)
         url = f"{self.base_url}/v1/messages"
         decoder = _StreamDecoder()
-        with httpx.Client(timeout=timeout or 30.0) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     body = r.read().decode("utf-8", errors="replace")

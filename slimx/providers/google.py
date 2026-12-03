@@ -5,6 +5,8 @@ import json
 import os
 from typing import Any, Dict, Iterable, Optional, Sequence
 
+from ._cancellation import cancellable_client
+
 import httpx
 
 from ..content import (
@@ -118,7 +120,7 @@ class GoogleProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:generateContent"
 
-        with httpx.Client(timeout=timeout or 30.0) as client:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as client:
             response = client.post(url, headers=self._headers(), json=payload)
 
         _raise_for_status(response.status_code, response.text)
@@ -134,7 +136,7 @@ class GoogleProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
 
-        with httpx.Client(timeout=timeout or 30.0) as client:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as client:
             with client.stream("POST", url, headers=self._headers(), json=payload) as response:
                 if response.status_code >= 400:
                     # Body must be read before access on a streamed response,

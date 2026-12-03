@@ -2,6 +2,8 @@ import json
 import os
 from typing import Dict, Iterable, Optional, Sequence
 
+from ._cancellation import cancellable_client
+
 import httpx
 
 from ..errors import ProviderAuthError
@@ -106,7 +108,7 @@ class OpenAIProvider(Provider):
 
     def generate_image(self, req: ImageRequest, *, timeout: Optional[float] = None):
         url = f"{self.base_url}/images/generations"
-        with httpx.Client(timeout=timeout or 60.0) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 60.0)) as c:
             r = c.post(url, headers=self._headers(), json=req.to_dict())
         raise_for_status(r.status_code, r.text)
         return parse_image_response(r.json())
@@ -115,7 +117,7 @@ class OpenAIProvider(Provider):
         """Edit/refine source image(s) via the Responses API (forced image tool)."""
         payload = build_edit_payload(req)
         url = f"{self.base_url}/responses"
-        with httpx.Client(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT)) as c:
             r = c.post(url, headers=self._headers(), json=payload)
         raise_for_status(r.status_code, r.text)
         return parse_responses_response(
@@ -127,7 +129,7 @@ class OpenAIProvider(Provider):
         if getattr(req, "image_generation", None) is not None:
             payload = build_responses_payload(req, tools, caps=self.capabilities, provider=self.name)
             url = f"{self.base_url}/responses"
-            with httpx.Client(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT) as c:
+            with cancellable_client(req, httpx.Client(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT)) as c:
                 r = c.post(url, headers=self._headers(), json=payload)
             raise_for_status(r.status_code, r.text)
             return parse_responses_response(
@@ -138,7 +140,7 @@ class OpenAIProvider(Provider):
             )
         payload = build_payload(req, tools, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
-        with httpx.Client(timeout=timeout or 30.0) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
             r = c.post(url, headers=self._headers(), json=payload)
         raise_for_status(r.status_code, r.text)
         return parse_chat_response(r.json())
@@ -155,7 +157,7 @@ class OpenAIProvider(Provider):
     def _chat_stream(self, req, tools, timeout) -> Iterable[StreamEvent]:
         payload = build_payload(req, tools, stream=True, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
-        with httpx.Client(timeout=timeout) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     # Body must be read before access on a streamed response.
@@ -184,7 +186,7 @@ class OpenAIProvider(Provider):
         translator = ResponsesStreamTranslator(
             provider=self.name, model=req.model, operation=operation_for_options(req.image_generation)
         )
-        with httpx.Client(timeout=timeout) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     body = r.read().decode("utf-8", errors="replace")

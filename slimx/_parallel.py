@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .high.api import Model, _parse_model, llm
 from .types import Result
+from .errors import RequestCancelled
 
 _MODES = ("all", "race", "compare", "judge")
 
@@ -129,7 +130,7 @@ class Parallel:
             )
         start = time.perf_counter()
         try:
-            res = model(prompt, **overrides)
+            res = model(prompt, **({**overrides, "cancel_event": cancel_event} if cancel_event is not None else overrides))
             return ParallelItem(
                 provider=provider,
                 model=model_string,
@@ -141,6 +142,7 @@ class Parallel:
                 provider=provider,
                 model=model_string,
                 error=f"{type(e).__name__}: {e}",
+                cancelled=isinstance(e, RequestCancelled) and not e.provider_execution_started,
                 elapsed_ms=int((time.perf_counter() - start) * 1000),
             )
 
@@ -252,6 +254,7 @@ class Parallel:
                 provider=jprovider,
                 model=judge_str,
                 error=f"{type(e).__name__}: {e}",
+                cancelled=isinstance(e, RequestCancelled) and not e.provider_execution_started,
                 elapsed_ms=int((time.perf_counter() - jstart) * 1000),
             )
             text = None
