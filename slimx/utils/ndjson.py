@@ -1,20 +1,30 @@
 """NDJSON (newline-delimited JSON) stream parsing.
 
 Malformed lines are skipped rather than aborting the whole stream: a single bad
-frame from a provider should not kill an otherwise-valid response.
+frame from a provider should not kill an otherwise-valid response. Providers that require
+complete ordered output use strict=True to reject malformed or non-object frames.
 """
 
 import json
 
 
-def _loads(line: str):
+class NDJSONDecodeError(ValueError):
+    """A strict response contained a malformed frame."""
+
+
+def _loads(line: bytes, strict: bool = False):
     try:
-        return json.loads(line)
-    except Exception:
+        obj = json.loads(line if strict else line.decode("utf-8", errors="replace"))
+        if strict and not isinstance(obj, dict):
+            raise ValueError("expected an object")
+        return obj
+    except (ValueError, TypeError) as exc:
+        if strict:
+            raise NDJSONDecodeError("Invalid NDJSON response frame.") from exc
         return None
 
 
-def iter_ndjson(byte_iter):
+def iter_ndjson(byte_iter, *, strict=False):
     buf = b""
     for chunk in byte_iter:
         buf += chunk
@@ -23,17 +33,17 @@ def iter_ndjson(byte_iter):
             s = line.strip()
             if not s:
                 continue
-            obj = _loads(s.decode("utf-8", errors="replace"))
+            obj = _loads(s, strict=strict)
             if obj is not None:
                 yield obj
     tail = buf.strip()
     if tail:
-        obj = _loads(tail.decode("utf-8", errors="replace"))
+        obj = _loads(tail, strict=strict)
         if obj is not None:
             yield obj
 
 
-async def aiter_ndjson(byte_iter):
+async def aiter_ndjson(byte_iter, *, strict=False):
     buf = b""
     async for chunk in byte_iter:
         buf += chunk
@@ -42,11 +52,11 @@ async def aiter_ndjson(byte_iter):
             s = line.strip()
             if not s:
                 continue
-            obj = _loads(s.decode("utf-8", errors="replace"))
+            obj = _loads(s, strict=strict)
             if obj is not None:
                 yield obj
     tail = buf.strip()
     if tail:
-        obj = _loads(tail.decode("utf-8", errors="replace"))
+        obj = _loads(tail, strict=strict)
         if obj is not None:
             yield obj

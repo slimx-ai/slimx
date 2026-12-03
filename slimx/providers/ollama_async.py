@@ -10,9 +10,9 @@ from typing import Any, Dict, List, Optional, Sequence
 from ..errors import ProviderError, RequestCancelled
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
-from ..utils.ndjson import aiter_ndjson
+from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
 from .base import Provider, ProviderCapabilities
-from .ollama import _parse_tool_calls, _payload, _stream_events, _timeout, _timeout_message
+from .ollama import _validate_response_frame, _response_failure, _parse_tool_calls, _payload, _stream_events, _timeout, _timeout_message
 
 
 class OllamaAsyncProvider(Provider):
@@ -66,9 +66,10 @@ class OllamaAsyncProvider(Provider):
                         body = await _aread_response_text(response)
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
-                    async for obj in aiter_ndjson(response.aiter_bytes()):
+                    async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
+                        _validate_response_frame(obj)
                         if obj.get("error"):
-                            raise ProviderError(f"Ollama error: {obj['error']}")
+                            raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
                         message = obj.get("message") or {}
                         chunk = message.get("content") or ""
@@ -84,6 +85,9 @@ class OllamaAsyncProvider(Provider):
                 prompt_tokens=data.get("prompt_eval_count"), completion_tokens=data.get("eval_count")))
             raise
 
+        except NDJSONDecodeError as exc:
+            raise _response_failure(data, text_parts, raw_tool_calls) from exc
+
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=False)) from e
 
@@ -95,6 +99,8 @@ class OllamaAsyncProvider(Provider):
             prompt_tokens=data.get("prompt_eval_count"),
             completion_tokens=data.get("eval_count"),
         )
+        if data.get("done") is not True:
+            raise _response_failure(data, text_parts, raw_tool_calls)
         return Result(
             text="".join(text_parts),
             raw=data,
@@ -114,18 +120,26 @@ class OllamaAsyncProvider(Provider):
                         body = await _aread_response_text(response)
                         raise ProviderError(f"Ollama error {response.status_code}: {body}")
 
-                    async for obj in aiter_ndjson(response.aiter_bytes()):
+                    async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
+                        _validate_response_frame(obj)
+                        if obj.get("error"):
+                            raise _response_failure(obj)
                         for event in _stream_events(obj):
                             yield event
                         if obj.get("done") is True:
                             completion = obj
                             break
 
+        except NDJSONDecodeError as exc:
+            raise _response_failure({}) from exc
+
         except httpx.TimeoutException as e:
             raise ProviderError(_timeout_message(req.model, url, streaming=True)) from e
 
         if completion is None and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             raise RequestCancelled()
+        if completion is None:
+            raise _response_failure({})
         yield StreamEvent.done(raw=completion)
 
 

@@ -201,3 +201,29 @@ def test_judge_receives_cancellation_without_losing_candidates(monkeypatch):
     assert result.results[0].ok
     assert result.winner is not None and "RequestCancelled" in (result.winner.error or "")
     assert result.text is None
+
+
+@pytest.mark.parametrize("mode", ["all", "compare", "race", "judge"])
+def test_failed_partial_slot_is_inspectable_but_never_a_success(monkeypatch, mode):
+    from slimx.errors import ProviderResponseError
+
+    partial = Result(text="INCOMPLETE SOURCE", usage=Usage(completion_tokens=3))
+    error = ProviderResponseError("Ollama response ended without a completion record.", partial_result=partial, termination_confirmed=False)
+    calls = []
+
+    def make_model(ref, **kwargs):
+        def model(prompt, **overrides):
+            calls.append((ref, prompt))
+            if ref == "ptest:broken":
+                raise error
+            return Result(text="complete answer")
+        return model
+
+    monkeypatch.setattr("slimx._parallel.llm", make_model)
+    result = parallel(["ptest:broken"], mode=mode, judge="ptest:judge" if mode == "judge" else None)("build")
+    slot = result.results[0]
+    assert slot.ok is False and slot.result is None
+    assert slot.exception is error and slot.partial_result is partial
+    assert result.winner is None
+    assert [ref for ref, _ in calls] == ["ptest:broken"]
+    assert result.errors == [slot]

@@ -10,7 +10,7 @@ import asyncio
 import socket
 import threading
 
-from ..errors import RequestCancelled
+from ..errors import ProviderResponseError, RequestCancelled
 
 
 def check_cancelled(event):
@@ -68,7 +68,8 @@ def cancellable_client(req, client):
         try:
             yield client
         except Exception as exc:
-            if event.is_set() and not isinstance(exc, RequestCancelled):
+            terminal_error = isinstance(exc, ProviderResponseError) and exc.termination_confirmed
+            if event.is_set() and not isinstance(exc, RequestCancelled) and not terminal_error:
                 raise RequestCancelled(dispatched=dispatched[0]) from exc
             raise
         finally:

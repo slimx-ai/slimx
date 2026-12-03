@@ -39,6 +39,9 @@ class ParallelItem:
     # True when the call never started because a ``cancel_event`` was set (additive;
     # ``ok`` stays False and ``error`` carries the human-readable reason).
     cancelled: bool = False
+    # In-process failure evidence. Neither makes this slot successful or eligible for a judge.
+    exception: Optional[Exception] = field(default=None, repr=False)
+    partial_result: Optional[Result] = None
 
     @property
     def ok(self) -> bool:
@@ -142,6 +145,8 @@ class Parallel:
                 provider=provider,
                 model=model_string,
                 error=f"{type(e).__name__}: {e}",
+                exception=e,
+                partial_result=getattr(e, "partial_result", None),
                 cancelled=isinstance(e, RequestCancelled) and not e.provider_execution_started,
                 elapsed_ms=int((time.perf_counter() - start) * 1000),
             )
@@ -254,6 +259,8 @@ class Parallel:
                 provider=jprovider,
                 model=judge_str,
                 error=f"{type(e).__name__}: {e}",
+                exception=e,
+                partial_result=getattr(e, "partial_result", None),
                 cancelled=isinstance(e, RequestCancelled) and not e.provider_execution_started,
                 elapsed_ms=int((time.perf_counter() - jstart) * 1000),
             )
