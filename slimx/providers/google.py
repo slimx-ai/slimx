@@ -158,6 +158,8 @@ class GoogleProvider(Provider):
 
                     finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
                     completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
+                    if isinstance(data.get("usageMetadata"), dict):
+                        yield StreamEvent.usage_update(_parse_usage(data), complete=completed)
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 
@@ -463,11 +465,14 @@ def _extract_images(data: Dict[str, Any]) -> list[GeneratedImage]:
 
 def _parse_usage(data: Dict[str, Any]) -> Usage:
     usage = data.get("usageMetadata") or {}
-
+    visible, reasoning = usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount")
     return Usage(
         prompt_tokens=usage.get("promptTokenCount"),
-        completion_tokens=usage.get("candidatesTokenCount"),
+        completion_tokens=(visible + (reasoning or 0))
+        if type(visible) is int and (reasoning is None or type(reasoning) is int) else None,
         total_tokens=usage.get("totalTokenCount"),
+        cached_input_tokens=usage.get("cachedContentTokenCount"),
+        reasoning_tokens=usage.get("thoughtsTokenCount"),
     )
 
 

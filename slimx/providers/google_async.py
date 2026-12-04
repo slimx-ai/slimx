@@ -22,6 +22,7 @@ from .google import (
     _extract_tool_calls,
     _model_path,
     _parse_response,
+    _parse_usage,
     _payload,
     _raise_for_status,
 )
@@ -162,6 +163,8 @@ class GoogleAsyncProvider(Provider):
 
                     finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
                     completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
+                    if isinstance(data.get("usageMetadata"), dict):
+                        yield StreamEvent.usage_update(_parse_usage(data), complete=completed)
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 

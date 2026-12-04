@@ -1039,7 +1039,7 @@ wheels = [
 
 [[package]]
 name = "slimx"
-version = "1.7.5"
+version = "1.7.6"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

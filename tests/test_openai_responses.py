@@ -284,6 +284,7 @@ def test_stream_translator_text_partial_and_final():
         "text_delta",
         "image_started",
         "image_partial",
+        "usage",
         "image_completed",
         "done",
     ]

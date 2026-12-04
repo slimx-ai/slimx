@@ -30,6 +30,14 @@ class Usage:
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
+    cached_input_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
+    cache_read_tokens: Optional[int] = None
+    cache_hit_input_tokens: Optional[int] = None
+    cache_miss_input_tokens: Optional[int] = None
+    # Included in completion_tokens, never added a second time by a consumer.
+    reasoning_tokens: Optional[int] = None
+    provider_reported_cost: Optional[float] = None
 
     @property
     def input_tokens(self) -> Optional[int]:
@@ -41,10 +49,17 @@ class Usage:
 
     @staticmethod
     def from_openai(d: Dict[str, Any]) -> "Usage":
+        prompt_details = d.get("prompt_tokens_details")
+        completion_details = d.get("completion_tokens_details")
         return Usage(
             d.get("prompt_tokens"),
             d.get("completion_tokens"),
             d.get("total_tokens"),
+            cached_input_tokens=prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None,
+            cache_hit_input_tokens=d.get("prompt_cache_hit_tokens"),
+            cache_miss_input_tokens=d.get("prompt_cache_miss_tokens"),
+            reasoning_tokens=completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None,
+            provider_reported_cost=d.get("cost"),
         )
 
 
@@ -122,6 +137,7 @@ class ToolCall:
 # hosted image generation (OpenAI Responses). Existing consumers that switch on
 # the original four types keep working — they simply never see the new ones.
 StreamEventType = Literal[
+    "usage",
     "text_delta",
     "tool_call",
     "done",
@@ -150,6 +166,8 @@ class StreamEvent:
     image: Optional["GeneratedImage"] = None
     image_partial_b64: Optional[str] = None
     image_index: Optional[int] = None
+    usage: Optional[Usage] = None
+    usage_complete: bool = False
 
     @staticmethod
     def text_delta(delta: str, *, raw: Any = None) -> "StreamEvent":
@@ -162,6 +180,11 @@ class StreamEvent:
     @staticmethod
     def done(*, raw: Any = None) -> "StreamEvent":
         return StreamEvent(type="done", raw=raw)
+
+    @staticmethod
+    def usage_update(usage: Usage, *, complete: bool = False) -> "StreamEvent":
+        """A cumulative provider usage snapshot, not an increment or a completion receipt."""
+        return StreamEvent(type="usage", usage=usage, usage_complete=complete)
 
     @staticmethod
     def err(message: str, *, raw: Any = None) -> "StreamEvent":

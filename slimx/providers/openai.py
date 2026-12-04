@@ -9,7 +9,7 @@ import httpx
 from ..errors import ProviderAuthError
 from ..low.types import ImageEditRequest, ImageRequest
 from ..tooling import ToolSpec
-from ..types import InspectedRequest, StreamEvent, redact_headers
+from ..types import InspectedRequest, StreamEvent, Usage, redact_headers
 from ..utils.sse import iter_sse_data
 from ._openai_responses import (
     ResponsesStreamTranslator,
@@ -158,6 +158,8 @@ class OpenAIProvider(Provider):
         payload = build_payload(req, tools, stream=True, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
         completed = False
+        latest_usage = None
+        final_usage = False
         with cancellable_client(req, httpx.Client(timeout=timeout)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
@@ -168,11 +170,22 @@ class OpenAIProvider(Provider):
                 for chunk in iter_sse_data(r.iter_bytes()):
                     if chunk == "[DONE]":
                         completed = True
+                        if latest_usage is not None and final_usage:
+                            yield StreamEvent.usage_update(latest_usage, complete=True)
                         break
                     try:
                         obj = json.loads(chunk)
                     except Exception:
                         continue
+                    if obj.get("choices"):
+                        final_usage = False
+                    if isinstance(obj.get("usage"), dict):
+                        latest_usage = Usage.from_openai(obj["usage"])
+                        choices = obj.get("choices")
+                        # The aggregate usage-only frame covers every choice. A completed
+                        # individual choice does not settle another still generating choice.
+                        final_usage = choices == []
+                        yield StreamEvent.usage_update(latest_usage)
                     event = text_delta_from_chunk(obj, acc)
                     if event is not None:
                         yield event
