@@ -365,7 +365,7 @@ def test_anthropic_extra_passes_through_to_payload(monkeypatch):
     assert body["tool_choice"] == {"type": "auto"}
 
 
-def test_no_sampling_models_omit_temperature_and_sampling_extra(monkeypatch):
+def test_model_name_never_silently_discards_explicit_sampling(monkeypatch):
     # Recent Claude families (Opus 4.7/4.8, Sonnet 5, Fable/Mythos 5) reject sampling params
     # with a 400 — the payload must OMIT the keys entirely (never default or null them).
     response = FakeResponse(data={"content": [{"type": "text", "text": "ok"}]})
@@ -381,9 +381,9 @@ def test_no_sampling_models_omit_temperature_and_sampling_extra(monkeypatch):
         )
     )
     body = captured["json"]
-    assert "temperature" not in body
-    assert "top_p" not in body
-    assert "top_k" not in body
+    assert body["temperature"] == 0.2
+    assert body["top_p"] == 0.9
+    assert body["top_k"] == 40
     # Non-sampling extra keys still pass through untouched.
     assert body["stop_sequences"] == ["STOP"]
 

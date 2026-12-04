@@ -15,6 +15,7 @@ from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, ToolCall, Usage
 from ..utils.ndjson import NDJSONDecodeError, iter_ndjson
 from .base import Provider, ProviderCapabilities
+from .options import OLLAMA_OPTIONS
 
 
 class OllamaProvider(Provider):
@@ -361,12 +362,18 @@ def _payload(req, *, stream: bool, tools: Sequence[ToolSpec] = ()) -> Dict[str, 
         if isinstance(extra_options, dict):
             options.update(extra_options)
         # Explicit `format`/`keep_alive` in extra win over the JSON-mode default.
-        if "num_ctx" in req.extra:
-            options["num_ctx"] = req.extra["num_ctx"]
-        for key in ("format", "keep_alive", "truncate", "shift"):
+        for key in OLLAMA_OPTIONS:
+            if key in req.extra:
+                options[key] = req.extra[key]
+        for key in ("format", "keep_alive", "truncate", "shift", "think"):
             if key in req.extra:
                 payload[key] = req.extra[key]
 
+    # Explicit common request fields win over native aliases.
+    if req.temperature is not None:
+        options["temperature"] = req.temperature
+    if req.max_tokens is not None:
+        options["num_predict"] = req.max_tokens
     if options:
         payload["options"] = options
 

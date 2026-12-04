@@ -47,7 +47,7 @@ def test_cancel_interrupts_owned_request_and_server_work(asynchronous, provider,
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     model: Any = (allm if asynchronous else llm)(
-        f'{provider}:fixture', provider_kwargs={'base_url': f'http://127.0.0.1:{server.server_port}', 'api_key': 'synthetic'},
+        f'{provider}:fixture', provider_kwargs={'base_url': f'http://127.0.0.1:{server.server_port}', **({'api_key': 'synthetic'} if provider != 'ollama' else {})},
         retries=3, timeout=30,
     )
     errors = []

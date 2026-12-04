@@ -44,6 +44,15 @@ def build_payload(
 
         guard_modalities(req.messages, caps, provider)
     payload = req.to_dict()
+    if provider == "openai" and req.max_tokens is not None:
+        payload.pop("max_tokens", None)
+        payload["max_completion_tokens"] = req.max_tokens
+    elif provider == "oai" and "max_completion_tokens" in payload:
+        # A compatible endpoint's explicit native output field is a caller choice.
+        # The common allowance still wins in value; never send two competing limits.
+        payload.pop("max_tokens", None)
+        if req.max_tokens is not None:
+            payload["max_completion_tokens"] = req.max_tokens
     if tools:
         payload["tools"] = tools_payload(tools)
     if payload.get("response_format") == "json_object":

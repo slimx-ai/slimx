@@ -116,7 +116,7 @@ class GoogleAsyncProvider(Provider):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:generateContent"
 
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as client:
             response = await client.post(url, headers=self._headers(), json=payload)
 
         _raise_for_status(response.status_code, response.text)
@@ -143,7 +143,7 @@ class GoogleAsyncProvider(Provider):
         finished = set()
         expected = payload.get("generationConfig", {}).get("candidateCount", 1)
 
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as client:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as client:
             async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
                 body = ""
                 if response.status_code >= 400:

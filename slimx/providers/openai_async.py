@@ -86,7 +86,7 @@ class OpenAIAsyncProvider(Provider):
 
     async def agenerate_image(self, req: ImageRequest, *, timeout: Optional[float] = None):
         url = f"{self.base_url}/images/generations"
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 60.0)) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 60.0)) as c:
             r = await c.post(url, headers=self._headers(), json=req.to_dict())
         raise_for_status(r.status_code, r.text)
         return parse_image_response(r.json())
@@ -94,7 +94,7 @@ class OpenAIAsyncProvider(Provider):
     async def aedit_image(self, req: ImageEditRequest, *, timeout: Optional[float] = None):
         payload = build_edit_payload(req)
         url = f"{self.base_url}/responses"
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT)) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else RESPONSES_DEFAULT_TIMEOUT)) as c:
             r = await c.post(url, headers=self._headers(), json=payload)
         raise_for_status(r.status_code, r.text)
         return parse_responses_response(
@@ -111,7 +111,7 @@ class OpenAIAsyncProvider(Provider):
         if getattr(req, "image_generation", None) is not None:
             payload = build_responses_payload(req, tools, caps=self.capabilities, provider=self.name)
             url = f"{self.base_url}/responses"
-            async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or RESPONSES_DEFAULT_TIMEOUT)) as c:
+            async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else RESPONSES_DEFAULT_TIMEOUT)) as c:
                 r = await c.post(url, headers=self._headers(), json=payload)
             raise_for_status(r.status_code, r.text)
             return parse_responses_response(
@@ -122,7 +122,7 @@ class OpenAIAsyncProvider(Provider):
             )
         payload = build_payload(req, tools, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as c:
             r = await c.post(url, headers=self._headers(), json=payload)
         raise_for_status(r.status_code, r.text)
         return parse_chat_response(r.json())
