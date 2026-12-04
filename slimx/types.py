@@ -158,8 +158,6 @@ class StreamEvent:
     tool_call: Optional[ToolCall] = None
     error: Optional[str] = None
     raw: Any = None
-    usage: Optional[Usage] = None
-    usage_complete: bool = False
 
     # Image streaming (image_started / image_partial / image_completed). `image`
     # carries the final normalized result on completion; `image_partial_b64` is a
@@ -168,6 +166,8 @@ class StreamEvent:
     image: Optional["GeneratedImage"] = None
     image_partial_b64: Optional[str] = None
     image_index: Optional[int] = None
+    usage: Optional[Usage] = None
+    usage_complete: bool = False
 
     @staticmethod
     def text_delta(delta: str, *, raw: Any = None) -> "StreamEvent":

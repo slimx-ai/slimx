@@ -258,6 +258,7 @@ def test_ollama_stream_requires_completion_and_distinguishes_terminal_error(monk
                 assert [event.type for event in events if event.type != "usage"] == types
                 if "eval_count" in completion:
                     usage = next(event for event in events if event.type == "usage")
+                    assert usage.usage is not None
                     assert usage.usage.completion_tokens == completion["eval_count"]
                     assert usage.usage_complete is True
                 assert events[-1].raw == completion

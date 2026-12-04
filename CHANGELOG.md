@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.6 (2026-12-04; source candidate)
+
+- Preserve provider cache, reasoning and reported-cost meters in normalized Usage and call records. Reasoning remains part of completion tokens; Anthropic cache read/write meters are separate from its uncached input. Missing counters remain unknown.
+- Emit cumulative StreamEvent(type="usage") snapshots for reported stream usage, with usage_complete distinguishing partial from final counters. Usage events do not prove provider termination, replace a done record, or add requested token allowances to consumption. Synchronous and asynchronous parsers agree; providers that omit usage remain unknown.
+- Retain 1.7.5 request configuration and existing cancellation, retry and completion behavior.
+
 ## v1.7.5 (2026-12-04; source candidate)
 
 - Bounded generation settings reach native serialized requests across Chat, stream, JSON and repair, synchronously and asynchronously. Legacy provider_kwargs generation defaults are preserved; unknown options fail before HTTP without exposing their values.

@@ -150,8 +150,6 @@ class OllamaProvider(Provider):
             raise RequestCancelled()
         if completion is None:
             raise _response_failure({})
-        if completion.get("prompt_eval_count") is not None or completion.get("eval_count") is not None:
-            yield StreamEvent.usage_update(Usage(prompt_tokens=completion.get("prompt_eval_count"), completion_tokens=completion.get("eval_count")), complete=True)
         yield StreamEvent.done(raw=completion)
 
 
@@ -169,6 +167,10 @@ def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
     """
     message = obj.get("message") or {}
     events: List[StreamEvent] = []
+    if obj.get("done") is True and (obj.get("prompt_eval_count") is not None or obj.get("eval_count") is not None):
+        events.append(StreamEvent.usage_update(Usage(
+            prompt_tokens=obj.get("prompt_eval_count"), completion_tokens=obj.get("eval_count")
+        ), complete=True))
     chunk = message.get("content") or ""
     if chunk:
         events.append(StreamEvent.text_delta(chunk, raw=obj))
