@@ -164,9 +164,16 @@ class _StreamDecoder:
 
     def __init__(self) -> None:
         self._tool_blocks: Dict[Any, Dict[str, Any]] = {}
+        self._usage: Dict[str, Any] = {}
 
     def feed(self, obj: Dict[str, Any]) -> List[StreamEvent]:
         kind = obj.get("type")
+        usage = (obj.get("message") or {}).get("usage") if kind == "message_start" else obj.get("usage")
+        if isinstance(usage, dict):
+            self._usage.update(usage)
+            return [StreamEvent.usage_update(
+                _parse_response({"usage": self._usage}).usage, complete=kind == "message_delta"
+            )]
         if kind == "content_block_start":
             block = obj.get("content_block") or {}
             if block.get("type") == "tool_use":
@@ -323,6 +330,8 @@ def _parse_response(data: Dict[str, Any]) -> Result:
     usage = Usage(
         prompt_tokens=usage_data.get("input_tokens"),
         completion_tokens=usage_data.get("output_tokens"),
+        cache_write_tokens=usage_data.get("cache_creation_input_tokens"),
+        cache_read_tokens=usage_data.get("cache_read_input_tokens"),
     )
     return Result(text=text, raw=data, usage=usage, tool_calls=tool_calls)
 

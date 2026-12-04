@@ -226,11 +226,14 @@ def _image_from_call(
 
 
 def _responses_usage(usage: Dict[str, Any]) -> Usage:
-    return Usage(
-        prompt_tokens=usage.get("input_tokens"),
-        completion_tokens=usage.get("output_tokens"),
-        total_tokens=usage.get("total_tokens"),
-    )
+    return Usage.from_openai({
+        "prompt_tokens": usage.get("input_tokens"),
+        "completion_tokens": usage.get("output_tokens"),
+        "total_tokens": usage.get("total_tokens"),
+        "prompt_tokens_details": usage.get("input_tokens_details"),
+        "completion_tokens_details": usage.get("output_tokens_details"),
+        "cost": usage.get("cost"),
+    })
 
 
 def parse_responses_response(
@@ -326,6 +329,7 @@ class ResponsesStreamTranslator:
         for i, img in enumerate(result.images):
             idx = img.output_index if img.output_index is not None else i
             events.append(StreamEvent.image_completed(img, index=idx, raw=None))
+        events.append(StreamEvent.usage_update(result.usage, complete=True))
         events.append(StreamEvent.done(raw=raw))
         self._completed = True
         return events

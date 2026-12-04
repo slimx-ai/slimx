@@ -45,11 +45,7 @@ class CallRecord:
                 }
                 for tc in result.tool_calls
             ],
-            "usage": {
-                "prompt_tokens": result.usage.prompt_tokens,
-                "completion_tokens": result.usage.completion_tokens,
-                "total_tokens": result.usage.total_tokens,
-            },
+            "usage": asdict(result.usage),
             "data": result.data,
         }
         return cls(

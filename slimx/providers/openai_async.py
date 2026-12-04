@@ -9,7 +9,7 @@ import httpx
 from ..errors import ProviderAuthError
 from ..low.types import ImageEditRequest, ImageRequest
 from ..tooling import ToolSpec
-from ..types import InspectedRequest, StreamEvent, redact_headers
+from ..types import InspectedRequest, StreamEvent, Usage, redact_headers
 from ..utils.sse_async import aiter_sse_data
 from ._openai_responses import (
     ResponsesStreamTranslator,
@@ -149,6 +149,8 @@ class OpenAIAsyncProvider(Provider):
                         obj = json.loads(chunk)
                     except Exception:
                         continue
+                    if isinstance(obj.get("usage"), dict):
+                        yield StreamEvent.usage_update(Usage.from_openai(obj["usage"]), complete=True)
                     event = text_delta_from_chunk(obj, acc)
                     if event is not None:
                         yield event

@@ -150,6 +150,8 @@ class OllamaProvider(Provider):
             raise RequestCancelled()
         if completion is None:
             raise _response_failure({})
+        if completion.get("prompt_eval_count") is not None or completion.get("eval_count") is not None:
+            yield StreamEvent.usage_update(Usage(prompt_tokens=completion.get("prompt_eval_count"), completion_tokens=completion.get("eval_count")), complete=True)
         yield StreamEvent.done(raw=completion)
 
 

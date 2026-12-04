@@ -255,7 +255,11 @@ def test_ollama_stream_requires_completion_and_distinguishes_terminal_error(monk
         for ending, (chunks, types, completion) in _STREAM_ENDINGS.items():
             if completion is not None:
                 events = collect(monkeypatch, chunks)
-                assert [event.type for event in events] == types
+                assert [event.type for event in events if event.type != "usage"] == types
+                if "eval_count" in completion:
+                    usage = next(event for event in events if event.type == "usage")
+                    assert usage.usage.completion_tokens == completion["eval_count"]
+                    assert usage.usage_complete is True
                 assert events[-1].raw == completion
             else:
                 with pytest.raises(ProviderResponseError) as failed:
@@ -293,7 +297,7 @@ def test_ollama_stream_keeps_tool_calls_and_stops_at_the_final_line(monkeypatch)
     ]
     for collect in (_stream_sync, _stream_async):
         events = collect(monkeypatch, chunks)
-        assert [event.type for event in events] == ["tool_call", "done"], collect.__name__
+        assert [event.type for event in events] == ["tool_call", "usage", "done"], collect.__name__
         call = events[0].tool_call
         assert call is not None and call.arguments == {"a": 1, "b": 1}
         assert events[-1].raw["done_reason"] == "stop"

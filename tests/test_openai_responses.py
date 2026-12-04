@@ -285,6 +285,7 @@ def test_stream_translator_text_partial_and_final():
         "image_started",
         "image_partial",
         "image_completed",
+        "usage",
         "done",
     ]
     partial = next(e for e in events if e.type == "image_partial")
