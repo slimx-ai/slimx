@@ -77,7 +77,7 @@ class AnthropicProvider(Provider):
 
     def list_models(self, *, timeout: Optional[float] = None) -> list:
         url = f"{self.base_url}/v1/models"
-        with httpx.Client(timeout=timeout or 10.0) as c:
+        with httpx.Client(timeout=timeout if timeout is not None else 10.0) as c:
             r = c.get(url, headers=self._headers())
         _raise_for_status(r.status_code, r.text)
         data = r.json()
@@ -86,7 +86,7 @@ class AnthropicProvider(Provider):
     def chat(self, req, *, tools: Sequence[ToolSpec] = (), timeout: Optional[float] = None) -> Result:
         payload = _build_payload(req, tools)
         url = f"{self.base_url}/v1/messages"
-        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout if timeout is not None else 30.0)) as c:
             r = c.post(url, headers=self._headers(), json=payload)
         _raise_for_status(r.status_code, r.text)
         return _parse_response(r.json())
@@ -98,7 +98,7 @@ class AnthropicProvider(Provider):
         url = f"{self.base_url}/v1/messages"
         completed = False
         decoder = _StreamDecoder()
-        with cancellable_client(req, httpx.Client(timeout=timeout or 30.0)) as c:
+        with cancellable_client(req, httpx.Client(timeout=timeout if timeout is not None else 30.0)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     body = r.read().decode("utf-8", errors="replace")
@@ -128,53 +128,24 @@ def _tools_payload(tools: Sequence[ToolSpec]) -> List[Dict[str, Any]]:
     ]
 
 
-# Recent Claude families reject non-default sampling params outright (HTTP 400,
-# "`temperature` is deprecated for this model"); Anthropic's guidance is to omit them.
-# Conservative model-prefix rule; sampling keys are dropped (never defaulted/nulled).
-ANTHROPIC_UNSUPPORTED_SAMPLING_PARAMS = frozenset({"temperature", "top_p", "top_k"})
-_NO_SAMPLING_MODEL_PREFIXES = (
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-fable-5",
-    "claude-mythos-5",
-)
-
-
-def _sampling_params_supported(model: str) -> bool:
-    model_name = model.strip().lower()
-    return not model_name.startswith(_NO_SAMPLING_MODEL_PREFIXES)
-
-
-def _filtered_extra(model: str, extra):
-    """req.extra with the rejected sampling keys removed for no-sampling models."""
-    if not extra:
-        return None
-    filtered = dict(extra)
-    if not _sampling_params_supported(model):
-        for key in ANTHROPIC_UNSUPPORTED_SAMPLING_PARAMS:
-            filtered.pop(key, None)
-    return filtered or None
-
-
 def _build_payload(req, tools: Sequence[ToolSpec], *, stream: bool = False) -> Dict[str, Any]:
     guard_modalities(req.messages, AnthropicProvider.capabilities, AnthropicProvider.name)
     system, messages = _messages_to_anthropic(req.messages)
     payload: Dict[str, Any] = {
         "model": req.model,
-        "max_tokens": req.max_tokens or 1024,
+        "max_tokens": req.max_tokens if req.max_tokens is not None else 1024,
         "messages": messages,
     }
     if system:
         payload["system"] = system
-    if req.temperature is not None and _sampling_params_supported(req.model):
+    if req.temperature is not None:
         payload["temperature"] = req.temperature
     if tools:
         payload["tools"] = _tools_payload(tools)
     # Provider-specific escape hatch: top_p, stop_sequences, tool_choice, metadata,
     # prompt caching, beta fields, etc. flow straight through `req.extra` — minus the
     # sampling keys the selected model rejects.
-    extra = _filtered_extra(req.model, req.extra)
+    extra = req.extra
     if extra:
         for key, value in extra.items():
             payload[key] = value

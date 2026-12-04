@@ -1,4 +1,3 @@
-from copy import deepcopy
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Union
 
 from ..messages import Message
@@ -7,6 +6,7 @@ from ..errors import RequestCancelled, SchemaError, UnsupportedModalityError
 from ..schema import parse_json, schema_for, coerce_dataclass
 from ..tooling import ToolSpec
 from ..providers import get_provider
+from ..providers.options import chat_completion_options, split_options, OPTION_KEYS, merge_options, responses_options
 from ..low import Client, ChatRequest, ImageEditRequest, ImageRequest
 
 
@@ -75,40 +75,28 @@ def _image_request(model: str, prompt: str, overrides: Dict[str, Any]) -> ImageR
     return ImageRequest(model=model, prompt=prompt, n=n, size=size, extra=overrides or None)
 
 
-def chat_completion_options(provider: str, options: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Validate explicit Chat Completions body options separately from connection settings."""
-    if options is None:
-        return {}
-    if provider == "ollama" and isinstance(options, Mapping):
-        if set(options) - {"num_ctx", "truncate", "shift"}:
-            raise ValueError("Unsupported Ollama completion option")
-        if "num_ctx" in options and (type(options["num_ctx"]) is not int or options["num_ctx"] < 1):
-            raise ValueError("num_ctx must be a positive integer")
-        if any(type(options[key]) is not bool for key in ("truncate", "shift") if key in options):
-            raise ValueError("truncate and shift must be booleans")
-        return dict(options)
-    if not isinstance(options, Mapping) or set(options) - {"thinking", "reasoning_effort", "stop", "response_format"}:
-        raise ValueError("Unsupported chat completion option")
-    if options and provider not in {"oai", "openai"}:
-        raise ValueError("Chat completion options require an OpenAI-compatible transport")
-    # The direct OpenAI transport has no thinking body member. Compatible servers may support it.
-    thinking = options.get("thinking")
-    if "thinking" in options and (provider != "oai" or not isinstance(thinking, dict)
-            or set(thinking) != {"type"} or thinking["type"] not in ("enabled", "disabled")):
-        raise ValueError("thinking requires an oai completion and type enabled or disabled")
-    if "reasoning_effort" in options and options["reasoning_effort"] not in (
-        "none", "minimal", "low", "medium", "high", "xhigh", "max"
-    ):
-        raise ValueError("Invalid reasoning_effort")
-    if "response_format" in options and options["response_format"] not in (
-        {"type": "text"}, {"type": "json_object"}
-    ):
-        raise ValueError("Invalid chat completion response_format")
-    if "stop" in options:
-        stops = options["stop"] if isinstance(options["stop"], list) else [options["stop"]]
-        if not 1 <= len(stops) <= 16 or not all(isinstance(stop, str) and 0 < len(stop.encode()) <= 512 for stop in stops):
-            raise ValueError("Invalid chat completion stop sequences")
-    return deepcopy(dict(options))
+def _request_options(provider: str, defaults: Dict[str, Any], overrides: Dict[str, Any]) -> dict:
+    # Call-time generation values override constructor defaults; None means absent.
+    supplied = {k: v for k, v in overrides.items() if k not in {
+        "temperature", "max_tokens", "image_generation", "previous_response_id", "tool_choice",
+        "cancel_event", *_MEDIA_KEYS,
+    }}
+    if provider not in OPTION_KEYS and not supplied:
+        return dict(defaults)
+    return merge_options(defaults, chat_completion_options(provider, supplied))
+
+
+def _structured_options(provider: str, defaults: Dict[str, Any], overrides: Dict[str, Any]) -> dict:
+    options = _request_options(provider, defaults, overrides)
+    # json(schema=...) owns its output format on every attempt, including repair.
+    options.pop("response_format", None)
+    options.pop("format", None)
+    if "generationConfig" in options:
+        options["generationConfig"] = {k: v for k, v in options["generationConfig"].items()
+                                       if k not in {"responseMimeType", "responseSchema", "responseJsonSchema"}}
+    if "output_config" in options:
+        options["output_config"] = {k: v for k, v in options["output_config"].items() if k != "format"}
+    return options
 
 
 def _chat_request(
@@ -119,6 +107,7 @@ def _chat_request(
     temperature: Optional[float],
     max_tokens: Optional[int],
     completion_options: Dict[str, Any],
+    provider: str,
 ) -> ChatRequest:
     """Build a ChatRequest, threading the hosted-image-tool fields from overrides.
 
@@ -128,13 +117,18 @@ def _chat_request(
     forces a tool. Pulling them here lets ``__call__`` / ``stream`` / ``inspect``
     all gain image generation without each growing positional parameters.
     """
-    if completion_options and overrides.get("image_generation") is not None:
-        raise ValueError("Chat Completions options are unavailable on the Responses image endpoint")
+    completion_options = _request_options(provider, completion_options, overrides)
+    effective_max_tokens = overrides.get("max_tokens", max_tokens)
+    if overrides.get("image_generation") is not None:
+        native_limit = completion_options.pop("max_completion_tokens", None)
+        if effective_max_tokens is None:
+            effective_max_tokens = native_limit
+        completion_options = responses_options(completion_options)
     return ChatRequest(
         model=model,
         messages=_messages_from(prompt, overrides),
         temperature=overrides.get("temperature", temperature),
-        max_tokens=overrides.get("max_tokens", max_tokens),
+        max_tokens=effective_max_tokens,
         extra=completion_options or None,
         image_generation=overrides.get("image_generation"),
         previous_response_id=overrides.get("previous_response_id"),
@@ -217,8 +211,8 @@ class Model:
         completion_options: Optional[Mapping[str, Any]] = None,
     ):
         provider_name, model_name = _parse_model(model)
-        self._completion_options = chat_completion_options(provider_name, completion_options)
-        provider = get_provider(provider_name, async_mode=False, **(provider_kwargs or {}))
+        connection, self._completion_options = split_options(provider_name, provider_kwargs, completion_options)
+        provider = get_provider(provider_name, async_mode=False, **connection)
         self._client = Client(provider, timeout=timeout, retries=retries, hooks=hooks)
         self._model = model_name
         self._temperature = temperature
@@ -236,7 +230,7 @@ class Model:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         return self._client.inspect(req, tools=self._tools, stream=stream)
 
@@ -244,7 +238,7 @@ class Model:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         return self._client.chat(req, tools=self._tools, tool_runtime=self._tool_runtime)
 
@@ -252,7 +246,7 @@ class Model:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         return self._client.stream(req, tools=self._tools)
 
@@ -268,7 +262,7 @@ class Model:
                 max_tokens=overrides.get("max_tokens", self._max_tokens),
                 response_format="json_object",
                 cancel_event=overrides.get("cancel_event"),
-                extra={k: v for k, v in self._completion_options.items() if k != "response_format"} or None,
+                extra=_structured_options(self._client.provider_name, self._completion_options, overrides) or None,
             )
             try:
                 res = self._client.chat(req, tools=self._tools, tool_runtime=self._tool_runtime)
@@ -288,6 +282,8 @@ class Model:
 
     def generate_image(self, prompt: str, **overrides: Any) -> Result:
         """Generate image(s) from a text prompt. Images land on `Result.images`."""
+        if self._completion_options:
+            raise ValueError("Completion options are unavailable on the image generation endpoint")
         if not self.capabilities.image_out:
             raise UnsupportedModalityError(
                 f"provider '{self._client.provider_name}' does not support image generation"
@@ -296,6 +292,8 @@ class Model:
 
     def inspect_image(self, prompt: str, **overrides: Any):
         """Dry-run: the exact image-generation request, without sending it."""
+        if self._completion_options:
+            raise ValueError("Completion options are unavailable on the image generation endpoint")
         return self._client.inspect_image(_image_request(self._model, prompt, overrides))
 
     def edit_image(self, image: Any, instruction: str, **overrides: Any) -> Result:
@@ -311,6 +309,7 @@ class Model:
             raise UnsupportedModalityError(
                 f"provider '{self._client.provider_name}' does not support image editing"
             )
+        overrides = {**responses_options(self._completion_options), **overrides}
         overrides["image"] = image
         return self._client.edit_image(_image_edit_request(self._model, instruction, overrides))
 
@@ -331,8 +330,8 @@ class AsyncModel:
         completion_options: Optional[Mapping[str, Any]] = None,
     ):
         provider_name, model_name = _parse_model(model)
-        self._completion_options = chat_completion_options(provider_name, completion_options)
-        provider = get_provider(provider_name, async_mode=True, **(provider_kwargs or {}))
+        connection, self._completion_options = split_options(provider_name, provider_kwargs, completion_options)
+        provider = get_provider(provider_name, async_mode=True, **connection)
         self._client = Client(provider, timeout=timeout, retries=retries, hooks=hooks)
         self._model = model_name
         self._temperature = temperature
@@ -350,7 +349,7 @@ class AsyncModel:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         return self._client.inspect(req, tools=self._tools, stream=stream)
 
@@ -358,7 +357,7 @@ class AsyncModel:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         return await self._client.achat(req, tools=self._tools, tool_runtime=self._tool_runtime)
 
@@ -366,7 +365,7 @@ class AsyncModel:
         req = _chat_request(
             self._model, prompt, overrides,
             temperature=self._temperature, max_tokens=self._max_tokens,
-            completion_options=self._completion_options,
+            completion_options=self._completion_options, provider=self._client.provider_name,
         )
         async for ev in self._client.astream(req, tools=self._tools):
             yield ev
@@ -383,7 +382,7 @@ class AsyncModel:
                 max_tokens=overrides.get("max_tokens", self._max_tokens),
                 response_format="json_object",
                 cancel_event=overrides.get("cancel_event"),
-                extra={k: v for k, v in self._completion_options.items() if k != "response_format"} or None,
+                extra=_structured_options(self._client.provider_name, self._completion_options, overrides) or None,
             )
             try:
                 res = await self._client.achat(req, tools=self._tools, tool_runtime=self._tool_runtime)
@@ -403,6 +402,8 @@ class AsyncModel:
 
     async def generate_image(self, prompt: str, **overrides: Any) -> Result:
         """Generate image(s) from a text prompt. Images land on `Result.images`."""
+        if self._completion_options:
+            raise ValueError("Completion options are unavailable on the image generation endpoint")
         if not self.capabilities.image_out:
             raise UnsupportedModalityError(
                 f"provider '{self._client.provider_name}' does not support image generation"
@@ -411,6 +412,8 @@ class AsyncModel:
 
     def inspect_image(self, prompt: str, **overrides: Any):
         """Dry-run: the exact image-generation request, without sending it."""
+        if self._completion_options:
+            raise ValueError("Completion options are unavailable on the image generation endpoint")
         return self._client.inspect_image(_image_request(self._model, prompt, overrides))
 
     async def edit_image(self, image: Any, instruction: str, **overrides: Any) -> Result:
@@ -419,6 +422,7 @@ class AsyncModel:
             raise UnsupportedModalityError(
                 f"provider '{self._client.provider_name}' does not support image editing"
             )
+        overrides = {**responses_options(self._completion_options), **overrides}
         overrides["image"] = image
         return await self._client.aedit_image(_image_edit_request(self._model, instruction, overrides))
 

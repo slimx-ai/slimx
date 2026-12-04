@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.5 (2026-12-04; source candidate)
+
+- Bounded generation settings reach native serialized requests across Chat, stream, JSON and repair, synchronously and asynchronously. Legacy provider_kwargs generation defaults are preserved; unknown options fail before HTTP without exposing their values.
+- Preserve zero, false and absent values, including timeout zero. OpenAI output allowances use max_completion_tokens; Ollama forwards sampling, seed, thread count and native thinking controls. No model-name sampling suppression.
+- Provider-specific option and text-output policy lives in providers/options.py. Model restrictions remain destination-validated, and seed forwarding is not a determinism guarantee. Usage accounting and retry execution are unchanged.
+
 ## v1.7.4 (2026-12-03)
 
 - Ollama chat, JSON and streams require a valid completion record. Malformed frames and missing completion raise `ProviderResponseError` with termination unconfirmed; runtime error frames confirm a failed request ended. Blocking partial output is retained, and incomplete JSON cannot enter a repair turn. Sync and async behavior agree.

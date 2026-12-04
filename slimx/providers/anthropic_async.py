@@ -86,7 +86,7 @@ class AnthropicAsyncProvider(Provider):
     ) -> Result:
         payload = _build_payload(req, tools)
         url = f"{self.base_url}/v1/messages"
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as c:
             r = await c.post(url, headers=self._headers(), json=payload)
         _raise_for_status(r.status_code, r.text)
         return _parse_response(r.json())
@@ -96,7 +96,7 @@ class AnthropicAsyncProvider(Provider):
         url = f"{self.base_url}/v1/messages"
         completed = False
         decoder = _StreamDecoder()
-        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout or 30.0)) as c:
+        async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as c:
             async with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     body = (await r.aread()).decode("utf-8", errors="replace")
