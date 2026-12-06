@@ -47,7 +47,20 @@ llm("oai:local-model",
     provider_kwargs={"base_url": "http://localhost:8080/v1", "api_key": "EMPTY"})
 ```
 
-Usually serves one loaded model, so `local-model` is a fine placeholder.
+Use the served ID from `/v1/models`. The runtime determines context capacity and execution
+placement; selecting `oai` does not establish either.
+
+For llama.cpp b13024, `completion_options={"reasoning_effort": "none"}` disables thinking
+through the active chat template. This is different from the `thinking` option used by some
+other compatible servers. Verify the actual rendered template and running configuration.
+`max_tokens` is the output allowance, not the server's context size. Standard Chat, streaming,
+JSON-object output and native tool-call shapes use the existing provider; model/template
+support for a feature still needs qualification. Do not combine tool calls and schema output
+when the server rejects that combination.
+
+`completion_options={"stream_options": {"include_usage": True}}` requests aggregate stream
+counters. See the [streaming contract](streaming.md) for completion records, partial usage and
+the distinction between output-limit termination and a complete answer.
 
 ### LM Studio
 

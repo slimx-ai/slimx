@@ -22,9 +22,9 @@ GOOGLE_CONFIG = frozenset({
 OPTION_KEYS = {
     "ollama": OLLAMA_OPTIONS | {"options", "think", "format", "keep_alive", "truncate", "shift"},
     "openai": frozenset({"top_p", "seed", "stop", "reasoning_effort", "response_format",
-                         "max_completion_tokens", "frequency_penalty", "presence_penalty"}),
+                         "max_completion_tokens", "frequency_penalty", "presence_penalty", "stream_options"}),
     "oai": frozenset({"top_p", "top_k", "seed", "stop", "thinking", "reasoning_effort",
-                      "response_format", "max_completion_tokens", "frequency_penalty", "presence_penalty"}),
+                      "response_format", "max_completion_tokens", "frequency_penalty", "presence_penalty", "stream_options"}),
     "anthropic": frozenset({"top_p", "top_k", "stop_sequences", "thinking", "output_config"}),
     "google": frozenset({"generationConfig"}),
 }
@@ -95,6 +95,11 @@ def chat_completion_options(provider: str, options: Mapping | None) -> dict:
         result["thinking"] = thinking
     if "reasoning_effort" in result and result["reasoning_effort"] not in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
         raise ValueError("Invalid reasoning_effort")
+    if "stream_options" in result:
+        stream = _mapping(result["stream_options"], {"include_usage"}, "stream_options")
+        if "include_usage" in stream and type(stream["include_usage"]) is not bool:
+            raise ValueError("Invalid stream_options include_usage")
+        result["stream_options"] = stream
     if "response_format" in result:
         fmt = _mapping(result["response_format"], {"type", "json_schema"}, "response_format")
         if fmt.get("type") not in ("text", "json_object", "json_schema"):

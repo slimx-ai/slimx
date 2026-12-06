@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..errors import ProviderAuthError, ProviderError, ProviderRateLimitError
+from ..errors import ProviderAuthError, ProviderError, ProviderRateLimitError, ProviderResponseError
 from ..tooling import ToolSpec
 from ..types import GeneratedImage, Result, StreamEvent, ToolCall, Usage
 
@@ -59,6 +59,10 @@ def build_payload(
         payload["response_format"] = {"type": "json_object"}
     if stream:
         payload["stream"] = True
+    else:
+        # A model may share defaults across chat and stream calls. This option is
+        # only accepted by Chat Completions when streaming is requested.
+        payload.pop("stream_options", None)
     return payload
 
 
@@ -172,6 +176,111 @@ class StreamToolAccumulator:
                 )
             )
         return out
+
+
+class ChatStreamState:
+    """Shared OpenAI/oai stream accounting; only [DONE] confirms completion.
+
+    Completion and aggregate usage are separate provider frames. Keep them intact
+    in the done envelope rather than manufacturing a provider response from them.
+    """
+
+    def __init__(self) -> None:
+        self.tools = StreamToolAccumulator()
+        self.text: List[str] = []
+        self.usage: Optional[Usage] = None
+        self.usage_chunk: Optional[Dict[str, Any]] = None
+        self.completions: Dict[int, Dict[str, Any]] = {}
+        self.last_chunk: Optional[Dict[str, Any]] = None
+
+    def partial_result(self) -> Result:
+        return Result(text="".join(self.text), raw=self.last_chunk, usage=self.usage or Usage())
+
+    def failure(self) -> ProviderResponseError:
+        return ProviderResponseError(
+            "Chat Completions stream ended without a valid [DONE] completion record",
+            partial_result=self.partial_result(), termination_confirmed=False,
+        )
+
+    def _validate_delta(self, delta: Any) -> None:
+        if delta is None:
+            return
+        if not isinstance(delta, dict):
+            raise self.failure()
+        content = delta.get("content")
+        if content is not None and not isinstance(content, str):
+            raise self.failure()
+        calls = delta.get("tool_calls")
+        if calls is None:
+            return
+        if not isinstance(calls, list):
+            raise self.failure()
+        for call in calls:
+            if not isinstance(call, dict):
+                raise self.failure()
+            index = call.get("index", 0)
+            if type(index) is not int or index < 0:
+                raise self.failure()
+            if call.get("id") is not None and not isinstance(call["id"], str):
+                raise self.failure()
+            function = call.get("function")
+            if function is None:
+                continue
+            if not isinstance(function, dict):
+                raise self.failure()
+            for key in ("name", "arguments"):
+                if function.get(key) is not None and not isinstance(function[key], str):
+                    raise self.failure()
+
+    def feed(self, obj: Any) -> List[StreamEvent]:
+        if not isinstance(obj, dict):
+            raise self.failure()
+        self.last_chunk = obj
+        if obj.get("error"):
+            # An error-shaped data frame alone is not aggregate termination
+            # evidence, and must never be silently discarded as successful EOF.
+            raise self.failure()
+        choices = obj.get("choices")
+        if choices is not None and (not isinstance(choices, list)
+                                    or any(not isinstance(choice, dict) for choice in choices)):
+            raise self.failure()
+        if choices:
+            for choice in choices:
+                self._validate_delta(choice.get("delta"))
+            self.usage_chunk = None
+            for choice in choices:
+                index = choice.get("index", 0)
+                if type(index) is int and index >= 0:
+                    reason = choice.get("finish_reason")
+                    if isinstance(reason, str) and reason:
+                        self.completions[index] = obj
+                    else:
+                        self.completions.pop(index, None)
+        events: List[StreamEvent] = []
+        if isinstance(obj.get("usage"), dict):
+            self.usage = Usage.from_openai(obj["usage"])
+            self.usage_chunk = obj if choices == [] else None
+            events.append(StreamEvent.usage_update(self.usage))
+        event = text_delta_from_chunk(obj, self.tools)
+        if event is not None:
+            self.text.append(event.text or "")
+            events.append(event)
+        return events
+
+    def finish(self) -> List[StreamEvent]:
+        """Called only after receiving the stream's explicit [DONE] marker."""
+        events: List[StreamEvent] = []
+        if self.usage is not None and self.usage_chunk is not None:
+            events.append(StreamEvent.usage_update(self.usage, complete=True))
+        events.extend(self.tools.events())
+        chunks: List[Dict[str, Any]] = []
+        for chunk in self.completions.values():
+            if chunk not in chunks:
+                chunks.append(chunk)
+        events.append(StreamEvent.done(raw={
+            "done": True, "completion_chunks": chunks, "usage_chunk": self.usage_chunk,
+        }))
+        return events
 
 
 def text_delta_from_chunk(obj: Dict[str, Any], acc: StreamToolAccumulator) -> Optional[StreamEvent]:

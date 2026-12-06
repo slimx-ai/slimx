@@ -17,9 +17,10 @@ class SchemaError(SlimXError): ...
 class ProviderResponseError(ProviderError):
     """An incomplete provider response, with retained output and explicit terminal evidence.
 
-    A provider error frame confirms a failed request ended. EOF without a completion or error
-    frame does not. Neither permits treating partial text/tool calls as a completed result.
-    This error is deliberately outside the automatic transient retry policy.
+    A recognized terminal provider record can confirm a failed request ended. EOF or an
+    error-shaped data frame without that provider's terminal contract does not. Neither
+    permits treating partial text/tool calls as a completed result. This error is deliberately
+    outside the automatic transient retry policy.
     """
 
     def __init__(self, message: str, *, partial_result: "Result", termination_confirmed: bool):

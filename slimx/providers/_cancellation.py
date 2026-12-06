@@ -105,6 +105,13 @@ async def cancellable_async_client(req, client):
             if interrupted:
                 raise RequestCancelled() from exc
             raise
+        except Exception as exc:
+            # Buffered response parsing can fail before the monitor next runs.
+            # Match the synchronous transport's cancellation/terminal race rule.
+            terminal_error = isinstance(exc, ProviderResponseError) and exc.termination_confirmed
+            if event.is_set() and not isinstance(exc, RequestCancelled) and not terminal_error:
+                raise RequestCancelled() from exc
+            raise
         finally:
             monitor.cancel()
             try:

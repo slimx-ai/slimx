@@ -191,18 +191,27 @@ def test_one_finished_candidate_does_not_confirm_all(monkeypatch, provider, asyn
             list(model._client.stream(request))
 
 
-def test_terminal_error_record_survives_cancellation_race():
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_terminal_error_record_survives_cancellation_race(asynchronous):
     from types import SimpleNamespace
     import httpx
     from slimx.errors import ProviderResponseError
-    from slimx.providers._cancellation import cancellable_client
+    from slimx.providers._cancellation import cancellable_async_client, cancellable_client
     from slimx.types import Result
 
     event = threading.Event()
     error = ProviderResponseError("Ollama error: CUDA error", partial_result=Result(text="partial"), termination_confirmed=True)
-    with pytest.raises(ProviderResponseError) as caught:
-        with cancellable_client(SimpleNamespace(cancel_event=event), httpx.Client()):
+    async def run():
+        async with cancellable_async_client(SimpleNamespace(cancel_event=event), httpx.AsyncClient()):
             event.set()
             raise error
+
+    with pytest.raises(ProviderResponseError) as caught:
+        if asynchronous:
+            asyncio.run(run())
+        else:
+            with cancellable_client(SimpleNamespace(cancel_event=event), httpx.Client()):
+                event.set()
+                raise error
     assert caught.value is error
     assert caught.value.partial_result.text == "partial"
