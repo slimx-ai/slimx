@@ -202,6 +202,36 @@ class ChatStreamState:
             partial_result=self.partial_result(), termination_confirmed=False,
         )
 
+    def _validate_delta(self, delta: Any) -> None:
+        if delta is None:
+            return
+        if not isinstance(delta, dict):
+            raise self.failure()
+        content = delta.get("content")
+        if content is not None and not isinstance(content, str):
+            raise self.failure()
+        calls = delta.get("tool_calls")
+        if calls is None:
+            return
+        if not isinstance(calls, list):
+            raise self.failure()
+        for call in calls:
+            if not isinstance(call, dict):
+                raise self.failure()
+            index = call.get("index", 0)
+            if type(index) is not int or index < 0:
+                raise self.failure()
+            if call.get("id") is not None and not isinstance(call["id"], str):
+                raise self.failure()
+            function = call.get("function")
+            if function is None:
+                continue
+            if not isinstance(function, dict):
+                raise self.failure()
+            for key in ("name", "arguments"):
+                if function.get(key) is not None and not isinstance(function[key], str):
+                    raise self.failure()
+
     def feed(self, obj: Any) -> List[StreamEvent]:
         if not isinstance(obj, dict):
             raise self.failure()
@@ -215,10 +245,10 @@ class ChatStreamState:
                                     or any(not isinstance(choice, dict) for choice in choices)):
             raise self.failure()
         if choices:
+            for choice in choices:
+                self._validate_delta(choice.get("delta"))
             self.usage_chunk = None
             for choice in choices:
-                if choice.get("delta") is not None and not isinstance(choice["delta"], dict):
-                    raise self.failure()
                 index = choice.get("index", 0)
                 if type(index) is int and index >= 0:
                     reason = choice.get("finish_reason")

@@ -35,7 +35,7 @@ cannot settle a disconnected multi-choice stream.
 Request counters with `completion_options={"stream_options": {"include_usage": True}}`
 on OpenAI or compatible servers that support that option. It is included only in streaming
 requests, so the same model can also perform ordinary Chat and JSON calls. Omitted usage
-remains unknown. EOF, malformed JSON or an error frame before `[DONE]` raises
+remains unknown. EOF, malformed content/tool deltas or JSON, or an error frame before `[DONE]` raises
 `ProviderResponseError` with retained partial text and usage and termination unconfirmed.
 Cancellation still raises `RequestCancelled`; neither case automatically retries or emits
 completed tool calls. Other providers retain their native event/error contracts.

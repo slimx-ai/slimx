@@ -1,13 +1,14 @@
 """OpenAI-compatible streaming fixtures; no model, credentials or runtime required."""
 import asyncio
 import json
+import threading
 from typing import Any
 
 import httpx
 import pytest
 
 from slimx import allm, llm
-from slimx.errors import ProviderResponseError
+from slimx.errors import ProviderResponseError, RequestCancelled
 
 
 def stream_body(*chunks, done=True):
@@ -123,3 +124,59 @@ def test_invalid_stream_options_fail_before_transport(options):
     with pytest.raises(ValueError, match="stream_options"):
         llm("oai:fixture", provider_kwargs={"base_url": "http://fixture.invalid/v1"},
             completion_options={"stream_options": options})
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("delta", [
+    {"content": ["bad"]}, {"content": {"text": "bad"}}, {"content": False},
+    {"tool_calls": {}}, {"tool_calls": ["bad"]},
+    {"tool_calls": [{"index": []}]}, {"tool_calls": [{"index": True}]},
+    {"tool_calls": [{"index": -1}]}, {"tool_calls": [{"id": 7}]},
+    {"tool_calls": [{"function": "bad"}]},
+    {"tool_calls": [{"function": {"name": []}}]},
+    {"tool_calls": [{"function": {"arguments": {}}}]},
+])
+def test_malformed_delta_keeps_prior_text_and_usage(monkeypatch, asynchronous, delta):
+    requests = mock_transport(monkeypatch, stream_body(
+        {"choices": [{"delta": {"content": "good"}}],
+         "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+        {"choices": [{"delta": delta}]},
+    ))
+    model = (allm if asynchronous else llm)("oai:fixture", retries=3,
+        provider_kwargs={"base_url": "http://fixture.invalid/v1"})
+    events = []
+    with pytest.raises(ProviderResponseError) as caught:
+        consume(model, asynchronous, events)
+    assert caught.value.termination_confirmed is False
+    assert caught.value.partial_result.text == "good"
+    assert caught.value.partial_result.usage.completion_tokens == 2
+    assert "".join(event.text or "" for event in events) == "good"
+    assert not any(event.type in {"done", "tool_call"} or event.usage_complete for event in events)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("tail", [b'data: {bad json}\n\n', b'data: {"choices":[{"delta":{"content":["bad"]}}]}\n\n'])
+def test_cancellation_wins_buffered_parser_error(monkeypatch, asynchronous, tail):
+    body = stream_body({"choices": [{"delta": {"content": "good"}}]}, done=False) + tail
+    requests = mock_transport(monkeypatch, body)
+    cancel = threading.Event()
+    model: Any = (allm if asynchronous else llm)("oai:fixture", retries=3,
+        provider_kwargs={"base_url": "http://fixture.invalid/v1"})
+    events = []
+
+    async def run():
+        async for event in model.astream("fixture", cancel_event=cancel):
+            events.append(event)
+            cancel.set()
+
+    with pytest.raises(RequestCancelled):
+        if asynchronous:
+            asyncio.run(run())
+        else:
+            for event in model.stream("fixture", cancel_event=cancel):
+                events.append(event)
+                cancel.set()
+    assert "".join(event.text or "" for event in events) == "good"
+    assert not any(event.type in {"done", "tool_call"} for event in events)
+    assert len(requests) == 1

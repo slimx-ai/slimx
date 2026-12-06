@@ -2,7 +2,7 @@
 
 ## v1.7.7 (2026-12-06; source candidate)
 
-- OpenAI-compatible streaming requires `[DONE]`; premature EOF, malformed JSON and in-stream errors retain partial output and usage with termination unconfirmed. Completed tool calls and success events are not emitted for incomplete responses. Sync and async share the same state parser.
+- OpenAI-compatible streaming requires `[DONE]`; premature EOF, malformed frames and in-stream errors retain partial output and usage with termination unconfirmed. Completed tool calls and success events are not emitted for incomplete responses. Sync and async share the same state parser and cancellation-race rules.
 - Preserve original finish-reason and aggregate-usage frames in `done.raw`, without claiming that an output-limit termination is a complete answer. Explicit `stream_options.include_usage` is validated and sent only for streaming Chat Completions.
 - Reuse existing `oai` request, structured-output and tool-call handling for llama.cpp. No new provider, runtime manager or model-specific reasoning translation is introduced.
 
