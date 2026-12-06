@@ -69,6 +69,7 @@ def test_responses_usage_and_snapshot_are_normalized():
 
 def test_openai_usage_is_partial_until_terminal_marker(monkeypatch):
     import json
+    from slimx.errors import ProviderResponseError
     from slimx.low import ChatRequest
     from slimx.providers.openai import OpenAIProvider
     from tests.test_openai_provider import FakeStreamResponse, make_client
@@ -82,7 +83,13 @@ def test_openai_usage_is_partial_until_terminal_marker(monkeypatch):
         chunks = [chunk] + ([final_chunk, b"data: [DONE]\n\n"] if terminal else [])
         monkeypatch.setattr("slimx.providers.openai.httpx.Client",
                             make_client(FakeStreamResponse(chunks=chunks)))
-        events = list(OpenAIProvider(api_key="fixture").stream(ChatRequest(model="m", messages=[])))
+        events = []
+        try:
+            events.extend(OpenAIProvider(api_key="fixture").stream(ChatRequest(model="m", messages=[])))
+        except ProviderResponseError as exc:
+            assert not terminal and not exc.termination_confirmed
+        else:
+            assert terminal
         snapshots = [event for event in events if event.type == "usage"]
         assert snapshots[0].usage_complete is False
         assert snapshots[-1].usage_complete is terminal

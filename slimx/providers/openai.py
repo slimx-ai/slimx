@@ -9,7 +9,7 @@ import httpx
 from ..errors import ProviderAuthError
 from ..low.types import ImageEditRequest, ImageRequest
 from ..tooling import ToolSpec
-from ..types import InspectedRequest, StreamEvent, Usage, redact_headers
+from ..types import InspectedRequest, StreamEvent, redact_headers
 from ..utils.sse import iter_sse_data
 from ._openai_responses import (
     ResponsesStreamTranslator,
@@ -19,12 +19,11 @@ from ._openai_responses import (
     parse_responses_response,
 )
 from ._openai_shape import (
-    StreamToolAccumulator,
+    ChatStreamState,
     build_payload,
     parse_chat_response,
     parse_image_response,
     raise_for_status,
-    text_delta_from_chunk,
 )
 from .base import Provider, ProviderCapabilities
 
@@ -158,41 +157,26 @@ class OpenAIProvider(Provider):
         payload = build_payload(req, tools, stream=True, caps=self.capabilities, provider=self.name)
         url = f"{self.base_url}/chat/completions"
         completed = False
-        latest_usage = None
-        final_usage = False
+        state = ChatStreamState()
         with cancellable_client(req, httpx.Client(timeout=timeout)) as c:
             with c.stream("POST", url, headers=self._headers(), json=payload) as r:
                 if r.status_code >= 400:
                     # Body must be read before access on a streamed response.
                     body = r.read().decode("utf-8", errors="replace")
                     raise_for_status(r.status_code, body)
-                acc = StreamToolAccumulator()
                 for chunk in iter_sse_data(r.iter_bytes()):
                     if chunk == "[DONE]":
                         completed = True
-                        if latest_usage is not None and final_usage:
-                            yield StreamEvent.usage_update(latest_usage, complete=True)
                         break
                     try:
                         obj = json.loads(chunk)
-                    except Exception:
-                        continue
-                    if obj.get("choices"):
-                        final_usage = False
-                    if isinstance(obj.get("usage"), dict):
-                        latest_usage = Usage.from_openai(obj["usage"])
-                        choices = obj.get("choices")
-                        # The aggregate usage-only frame covers every choice. A completed
-                        # individual choice does not settle another still generating choice.
-                        final_usage = choices == []
-                        yield StreamEvent.usage_update(latest_usage)
-                    event = text_delta_from_chunk(obj, acc)
-                    if event is not None:
-                        yield event
+                    except (ValueError, TypeError) as exc:
+                        raise state.failure() from exc
+                    yield from state.feed(obj)
                 check_stream_cancelled(req, completed)
-                for event in acc.events():
-                    yield event
-        yield StreamEvent.done()
+                if not completed:
+                    raise state.failure()
+        yield from state.finish()
 
     def _responses_stream(self, req, tools, timeout) -> Iterable[StreamEvent]:
         payload = build_responses_payload(
