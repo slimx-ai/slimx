@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.8 (2026-12-09; source candidate)
+
+- An Ollama timeout raises `ProviderTimeoutError` instead of a plain `ProviderError`, in `chat`, `stream`, `achat` and `astream`. The error keeps its message and its chained `httpx` cause, and is still a `ProviderError`.
+- `ProviderTimeoutError` is transient under the one retry policy, so a blocking Ollama `chat`/`achat` that times out is now retried like every other provider's timeout: up to `retries` more sends (default 2), each starting generation over; the timed-out attempt's partial text is discarded. A caller that must not resend passes `retries=0`. Streams are never retried, so for `stream`/`astream` only the exception type changes.
+- Retain 1.7.7 completion, cancellation and partial-output behavior; a request cancelled during a read still raises `RequestCancelled`, not a timeout. A cancel during the new retry backoff raises `RequestCancelled`, chained from the timeout.
+
 ## v1.7.7 (2026-12-06; source candidate)
 
 - OpenAI-compatible streaming requires `[DONE]`; premature EOF, malformed frames and in-stream errors retain partial output and usage with termination unconfirmed. Completed tool calls and success events are not emitted for incomplete responses. Sync and async share the same state parser and cancellation-race rules.

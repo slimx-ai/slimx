@@ -9,7 +9,7 @@ import httpx
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from ..content import ImagePart, TextPart, guard_modalities, to_base64
-from ..errors import ProviderError, ProviderResponseError, RequestCancelled
+from ..errors import ProviderError, ProviderResponseError, ProviderTimeoutError, RequestCancelled
 from ..messages import Message
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, ToolCall, Usage
@@ -94,7 +94,7 @@ class OllamaProvider(Provider):
             raise _response_failure(data, text_parts, raw_tool_calls) from exc
 
         except httpx.TimeoutException as e:
-            raise ProviderError(_timeout_message(req.model, url, streaming=False)) from e
+            raise ProviderTimeoutError(_timeout_message(req.model, url, streaming=False)) from e
 
         if data.get("done") is not True and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             exc = RequestCancelled()
@@ -144,7 +144,7 @@ class OllamaProvider(Provider):
             raise _response_failure({}) from exc
 
         except httpx.TimeoutException as e:
-            raise ProviderError(_timeout_message(req.model, url, streaming=True)) from e
+            raise ProviderTimeoutError(_timeout_message(req.model, url, streaming=True)) from e
 
         if completion is None and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             raise RequestCancelled()
