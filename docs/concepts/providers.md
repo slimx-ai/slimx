@@ -73,7 +73,9 @@ so you can swap providers without rewriting your code:
 - `chat()` returns a normalized `Result` (`text`, `raw`, `usage`, `tool_calls`).
 - `stream()` yields normalized `StreamEvent`s ending in a single `done`.
 - Errors map to SlimX error types (`ProviderAuthError`, `ProviderRateLimitError`,
-  `ProviderError`).
+  `ProviderError`). Ollama raises a timeout as `ProviderTimeoutError`, chained to the
+  `httpx` timeout; the other built-in providers let the `httpx` timeout propagate. The
+  client retries both on `chat`/`achat`, up to `retries` times; streams are not retried.
 - Tool calls normalize to `ToolCall`; usage normalizes to `Usage` when reported.
 - Async (`achat`/`astream`) mirrors sync where the provider supports it.
 

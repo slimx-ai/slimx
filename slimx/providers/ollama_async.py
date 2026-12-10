@@ -7,7 +7,7 @@ from ._cancellation import cancellable_async_client
 import httpx
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..errors import ProviderError, RequestCancelled
+from ..errors import ProviderError, ProviderTimeoutError, RequestCancelled
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
@@ -89,7 +89,7 @@ class OllamaAsyncProvider(Provider):
             raise _response_failure(data, text_parts, raw_tool_calls) from exc
 
         except httpx.TimeoutException as e:
-            raise ProviderError(_timeout_message(req.model, url, streaming=False)) from e
+            raise ProviderTimeoutError(_timeout_message(req.model, url, streaming=False)) from e
 
         if data.get("done") is not True and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             exc = RequestCancelled()
@@ -134,7 +134,7 @@ class OllamaAsyncProvider(Provider):
             raise _response_failure({}) from exc
 
         except httpx.TimeoutException as e:
-            raise ProviderError(_timeout_message(req.model, url, streaming=True)) from e
+            raise ProviderTimeoutError(_timeout_message(req.model, url, streaming=True)) from e
 
         if completion is None and (event := getattr(req, "cancel_event", None)) is not None and event.is_set():
             raise RequestCancelled()
