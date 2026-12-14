@@ -100,18 +100,7 @@ class OllamaProvider(Provider):
             exc = RequestCancelled()
             exc.partial_result = Result(text="".join(text_parts), raw=data)
             raise exc
-        usage = Usage(
-            prompt_tokens=data.get("prompt_eval_count"),
-            completion_tokens=data.get("eval_count"),
-        )
-        if data.get("done") is not True:
-            raise _response_failure(data, text_parts, raw_tool_calls)
-        return Result(
-            text="".join(text_parts),
-            raw=data,
-            usage=usage,
-            tool_calls=_parse_tool_calls(raw_tool_calls),
-        )
+        return _blocking_result(data, text_parts, raw_tool_calls)
 
     def stream(
         self,
@@ -156,6 +145,21 @@ class OllamaProvider(Provider):
 # --------------------------------------------------------------------------
 # Shared request/response mapping (also used by the async provider).
 # --------------------------------------------------------------------------
+
+def _blocking_result(
+    raw: Dict[str, Any], text: Sequence[str], calls: Sequence[Dict[str, Any]],
+) -> Result:
+    if raw.get("done") is not True:
+        raise _response_failure(raw, text, calls)
+    reason = raw.get("done_reason")
+    return Result(
+        text="".join(text),
+        raw=raw,
+        usage=Usage(prompt_tokens=raw.get("prompt_eval_count"), completion_tokens=raw.get("eval_count")),
+        tool_calls=_parse_tool_calls(calls),
+        finish_reason=reason if reason in ("stop", "length") else None,
+    )
+
 
 def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
     """The stream events one line of Ollama's ``/api/chat`` stream maps to.
