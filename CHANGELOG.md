@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Blocking Ollama calls now expose terminal `stop` and `length` in `Result.finish_reason` for both sync and async clients. Other reasons remain available in `raw`.
+
 ## v1.7.8 (2026-12-09; source candidate)
 
 - An Ollama timeout raises `ProviderTimeoutError` instead of a plain `ProviderError`, in `chat`, `stream`, `achat` and `astream`. The error keeps its message and its chained `httpx` cause, and is still a `ProviderError`.

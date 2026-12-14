@@ -12,7 +12,7 @@ from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
 from .base import Provider, ProviderCapabilities
-from .ollama import _validate_response_frame, _response_failure, _parse_tool_calls, _payload, _stream_events, _timeout, _timeout_message
+from .ollama import _validate_response_frame, _response_failure, _blocking_result, _payload, _stream_events, _timeout, _timeout_message
 
 
 class OllamaAsyncProvider(Provider):
@@ -95,18 +95,7 @@ class OllamaAsyncProvider(Provider):
             exc = RequestCancelled()
             exc.partial_result = Result(text="".join(text_parts), raw=data)
             raise exc
-        usage = Usage(
-            prompt_tokens=data.get("prompt_eval_count"),
-            completion_tokens=data.get("eval_count"),
-        )
-        if data.get("done") is not True:
-            raise _response_failure(data, text_parts, raw_tool_calls)
-        return Result(
-            text="".join(text_parts),
-            raw=data,
-            usage=usage,
-            tool_calls=_parse_tool_calls(raw_tool_calls),
-        )
+        return _blocking_result(data, text_parts, raw_tool_calls)
 
     async def astream(self, req, *, tools: Sequence[ToolSpec] = (), timeout=None):
         payload = _payload(req, stream=True, tools=tools)

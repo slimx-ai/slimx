@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -288,6 +289,28 @@ def test_ollama_blocking_keeps_partial_text_but_never_returns_incomplete_source(
             OllamaProvider("http://x").chat(req)
     assert failed.value.partial_result.text == "Hi"
     assert failed.value.termination_confirmed is (ending == "runtime error")
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("stop", "stop"), ("length", "length"), ("future", None), ([], None), (None, None),
+])
+def test_ollama_blocking_preserves_only_known_terminal_reasons(monkeypatch, reason, expected):
+    frame = {"done": True, "prompt_eval_count": 0}
+    if reason is not None:
+        frame["done_reason"] = reason
+    content = '{"ok":' if reason == "length" else '{"ok":true}'
+    chunks = [json.dumps({"message": {"content": content}}).encode() + b"\n",
+              json.dumps(frame).encode() + b"\n"]
+    client = _make_client(chunks, {})
+    monkeypatch.setattr("httpx.Client", client)
+    monkeypatch.setattr("httpx.AsyncClient", client)
+    req = ChatRequest(model="m", messages=[Message.user("hi")], response_format="json_object")
+    for result in (OllamaProvider().chat(req), asyncio.run(OllamaAsyncProvider().achat(req))):
+        assert result.finish_reason == expected
+        assert result.raw == frame
+        assert result.text == content
+        assert result.usage.prompt_tokens == 0
+        assert result.usage.completion_tokens is None
 
 
 def test_ollama_stream_keeps_tool_calls_and_stops_at_the_final_line(monkeypatch):
