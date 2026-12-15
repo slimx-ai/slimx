@@ -28,18 +28,33 @@ def check_stream_cancelled(req, completed):
 _REPLY_GRACE = 1.5
 
 
-def _half_close(connection):
-    if connection is None:
-        return False
-    try:
-        connection.shutdown(socket.SHUT_WR)
-    except (AttributeError, OSError):
-        return False
-    return True
+class CancelSignal:
+    """One HTTP request. A set caller event alone cannot establish that a FIN was sent."""
+
+    def __init__(self, url):
+        self.enabled = url.startswith("http://")
+        self._lock = threading.Lock()
+        self._sent = False
+
+    def send(self, connection):
+        if not self.enabled or connection is None:
+            return False
+        with self._lock:
+            try:
+                connection.shutdown(socket.SHUT_WR)
+            except (AttributeError, OSError):
+                return False
+            self._sent = True
+            return True
+
+    @property
+    def sent(self):
+        with self._lock:
+            return self._sent
 
 
 @contextmanager
-def cancellable_client(req, client, *, allow_cancel_reply=False):
+def cancellable_client(req, client, *, cancel_signal=None):
     event = getattr(req, "cancel_event", None)
     with client:
         if event is None:
@@ -72,7 +87,7 @@ def cancellable_client(req, client, *, allow_cancel_reply=False):
                 if not event.is_set():
                     continue
                 with lock:
-                    drain = allow_cancel_reply and sent.is_set() and _half_close(connection[0])
+                    drain = cancel_signal and sent.is_set() and cancel_signal.send(connection[0])
                 if drain and stop.wait(_REPLY_GRACE):
                     return
                 # Cancellation may race connect/TLS. Keep watching until cleanup.
@@ -102,7 +117,7 @@ def cancellable_client(req, client, *, allow_cancel_reply=False):
 
 
 @asynccontextmanager
-async def cancellable_async_client(req, client, *, allow_cancel_reply=False):
+async def cancellable_async_client(req, client, *, cancel_signal=None):
     event = getattr(req, "cancel_event", None)
     async with client:
         if event is None:
@@ -115,7 +130,7 @@ async def cancellable_async_client(req, client, *, allow_cancel_reply=False):
         connection = None
         sent = False
 
-        if allow_cancel_reply:
+        if cancel_signal and cancel_signal.enabled:
             async def trace(name, info):
                 nonlocal connection, sent
                 if name.endswith("connect_tcp.complete"):
@@ -133,7 +148,7 @@ async def cancellable_async_client(req, client, *, allow_cancel_reply=False):
             while True:
                 await asyncio.sleep(0.05)
                 if event.is_set():
-                    if sent and _half_close(connection):
+                    if sent and cancel_signal and cancel_signal.send(connection):
                         await asyncio.sleep(_REPLY_GRACE)
                     interrupted = True
                     owner.cancel()

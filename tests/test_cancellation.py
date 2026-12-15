@@ -219,7 +219,7 @@ def test_terminal_error_record_survives_cancellation_race(asynchronous):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("phase", ["load", "prompt", "stream", "wrong_reply", "silence"])
+@pytest.mark.parametrize("phase", ["load", "prompt", "stream", "wrong_reply", "silence", "redirect"])
 def test_ollama_acknowledges_this_cancellation(asynchronous, phase):
     """The runtime only answers once it observes the FIN on the original connection."""
     cancel = threading.Event()
@@ -240,6 +240,11 @@ def test_ollama_acknowledges_this_cancellation(asynchronous, phase):
             assert self.connection.recv(1) == b""
             if phase == "silence":
                 finished.wait(5)
+                return
+            if phase == "redirect":
+                self.send_response(302)
+                self.end_headers()
+                self.wfile.write(b'{"error":"context canceled"}')
                 return
             if phase == "wrong_reply":
                 self.send_response(499)
@@ -278,7 +283,7 @@ def test_ollama_acknowledges_this_cancellation(asynchronous, phase):
                     events.extend(model.stream("test", cancel_event=cancel))
                 else:
                     model.json("test", schema={"type": "object"}, repair=2, cancel_event=cancel)
-            assert caught.value.termination_confirmed == (phase not in ("wrong_reply", "silence"))
+            assert caught.value.termination_confirmed == (phase in ("load", "prompt", "stream"))
             if phase == "silence":
                 assert time.monotonic() - started < 3
             assert caught.value.provider_execution_started
@@ -290,3 +295,24 @@ def test_ollama_acknowledges_this_cancellation(asynchronous, phase):
             finished.set()
             server.shutdown()
             thread.join(2)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_buffered_error_without_stop_signal_cannot_confirm_cancellation(monkeypatch, asynchronous):
+    cancel = threading.Event()
+
+    def reply(*args):
+        cancel.set()
+        return httpx.Response(499, json={"error": "request canceled"})
+
+    async def areply(*args):
+        return reply(*args)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reply)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", areply)
+    with pytest.raises(RequestCancelled) as caught:
+        if asynchronous:
+            asyncio.run(allm("ollama:fixture")("test", cancel_event=cancel))
+        else:
+            llm("ollama:fixture")("test", cancel_event=cancel)
+    assert not caught.value.termination_confirmed
