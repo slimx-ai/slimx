@@ -30,10 +30,12 @@ class ProviderResponseError(ProviderError):
 
 
 class RequestCancelled(ProviderError):
-    """The request was stopped locally; this is not a provider termination receipt."""
+    """An interrupted request. Only a provider acknowledgement confirms a dispatched stop."""
 
-    def __init__(self, *, dispatched: bool = True):
-        super().__init__("Model request cancelled; provider execution outcome is unknown (termination unconfirmed)." if dispatched
+    def __init__(self, *, dispatched: bool = True, termination_confirmed: bool = False):
+        self.termination_confirmed = dispatched and termination_confirmed
+        super().__init__("Model request cancelled. Provider acknowledged the stop." if self.termination_confirmed
+                         else "Model request cancelled; provider execution outcome is unknown (termination unconfirmed)." if dispatched
                          else "Model request cancelled before dispatch.")
         self.provider_execution_started = dispatched
         self.provider_execution_completed = False

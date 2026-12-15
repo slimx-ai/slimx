@@ -2,8 +2,9 @@
 
 import json
 import os
+import re
 
-from ._cancellation import cancellable_client
+from ._cancellation import CancelSignal, cancellable_client
 
 import httpx
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -60,20 +61,22 @@ class OllamaProvider(Provider):
     def chat(self, req, *, tools: Sequence[ToolSpec] = (), timeout=None):
         payload = _payload(req, stream=True, tools=tools)
         url = f"{self.base_url}/api/chat"
+        signal = CancelSignal(url)
         text_parts: List[str] = []
         raw_tool_calls: List[Dict[str, Any]] = []
         data: Dict[str, Any] = {}
 
         try:
-            with cancellable_client(req, httpx.Client(timeout=_timeout(timeout))) as client:
+            with cancellable_client(req, httpx.Client(timeout=_timeout(timeout)), cancel_signal=signal) as client:
                 with client.stream("POST", url, json=payload) as response:
-                    if response.status_code >= 400:
+                    if response.status_code != 200:
                         body = _read_response_text(response)
-                        raise ProviderError(f"Ollama error {response.status_code}: {body}")
+                        raise _http_error(signal, response.status_code, body)
 
                     for obj in iter_ndjson(response.iter_bytes(), strict=True):
                         _validate_response_frame(obj)
                         if obj.get("error"):
+                            _check_cancel_reply(signal, obj)
                             raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
                         message = obj.get("message") or {}
@@ -111,18 +114,20 @@ class OllamaProvider(Provider):
     ) -> Iterable[StreamEvent]:
         payload = _payload(req, stream=True, tools=tools)
         url = f"{self.base_url}/api/chat"
+        signal = CancelSignal(url)
         completion: Optional[Dict[str, Any]] = None
 
         try:
-            with cancellable_client(req, httpx.Client(timeout=_timeout(timeout))) as client:
+            with cancellable_client(req, httpx.Client(timeout=_timeout(timeout)), cancel_signal=signal) as client:
                 with client.stream("POST", url, json=payload) as response:
-                    if response.status_code >= 400:
+                    if response.status_code != 200:
                         body = _read_response_text(response)
-                        raise ProviderError(f"Ollama error {response.status_code}: {body}")
+                        raise _http_error(signal, response.status_code, body)
 
                     for obj in iter_ndjson(response.iter_bytes(), strict=True):
                         _validate_response_frame(obj)
                         if obj.get("error"):
+                            _check_cancel_reply(signal, obj)
                             raise _response_failure(obj)
                         yield from _stream_events(obj)
                         if obj.get("done") is True:
@@ -181,6 +186,33 @@ def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
     for call in _parse_tool_calls(message.get("tool_calls") or []):
         events.append(StreamEvent.tool(call, raw=obj))
     return events
+
+
+def _check_cancel_reply(signal, obj, status=200):
+    # Ollama's scheduler reports 499. During inference its runner reports a Go
+    # context error via HTTP 500 or an NDJSON error frame after headers.
+    if not signal.sent or not isinstance(obj, dict) or set(obj) != {"error"}:
+        return
+    error = obj["error"]
+    if (status == 499 and error == "request canceled") or (
+        status in (200, 500) and isinstance(error, str) and re.fullmatch(
+            r'(?:error reading llama-server (?:chat )?response: |'
+            r'Post "http://127\.0\.0\.1:[0-9]{1,5}/(?:completion|v1/chat/completions)": )?context canceled',
+            error,
+        )
+    ):
+        raise RequestCancelled(termination_confirmed=True)
+
+
+def _http_error(signal, status, body):
+    if status in (499, 500) and len(body) <= 256:
+        try:
+            obj = json.loads(body)
+        except ValueError:
+            pass
+        else:
+            _check_cancel_reply(signal, obj, status)
+    return ProviderError(f"Ollama error {status}: {body}")
 
 
 def _read_response_text(response: httpx.Response) -> str:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A cancelled plain HTTP Ollama request now leaves its read side open for up to 1.5 seconds to receive a cancellation acknowledgement. Only a recognized reply on that request sets `RequestCancelled.termination_confirmed`. A silent disconnect or timeout still leaves termination unknown.
+
 - Blocking Ollama calls now expose terminal `stop` and `length` in `Result.finish_reason` for both sync and async clients. Other reasons remain available in `raw`.
 
 ## v1.7.8 (2026-12-09; source candidate)

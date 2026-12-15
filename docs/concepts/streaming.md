@@ -24,6 +24,12 @@ Ollama requires its final `"done": true` record and exposes it on `done.raw`. Mi
 malformed completion raises `ProviderResponseError` with termination unconfirmed; a native
 Ollama error frame confirms a failed request ended. No failed stream emits a success `done`.
 
+For plain HTTP Ollama, cancellation signals the server on the request's own connection.
+Sync and async clients allow up to 1.5 seconds for its reply. A matching scheduler or runner
+cancellation response sets `RequestCancelled.termination_confirmed` to true. This records
+a stopped request, with `provider_execution_completed` false. A disconnect alone leaves
+termination unconfirmed.
+
 OpenAI and `oai` Chat Completions require the explicit SSE `[DONE]` marker. The resulting
 `done.raw` is a SlimX envelope containing `done: true`, `completion_chunks` (the original
 provider chunks carrying choice finish reasons), and `usage_chunk` (the original final
