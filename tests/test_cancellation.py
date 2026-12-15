@@ -87,6 +87,7 @@ def test_cancel_interrupts_owned_request_and_server_work(asynchronous, provider,
         assert 'cancel_event' not in calls[0]
         assert len(errors) == 1 and isinstance(errors[0], RequestCancelled)
         assert errors[0].provider_execution_started is True
+        assert not errors[0].termination_confirmed
         if phase == 'inference':
             assert errors[0].partial_result is not None
             assert errors[0].partial_result.text == 'partial'
@@ -215,3 +216,77 @@ def test_terminal_error_record_survives_cancellation_race(asynchronous):
                 raise error
     assert caught.value is error
     assert caught.value.partial_result.text == "partial"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("phase", ["load", "prompt", "stream", "wrong_reply", "silence"])
+def test_ollama_acknowledges_this_cancellation(asynchronous, phase):
+    """The runtime only answers once it observes the FIN on the original connection."""
+    cancel = threading.Event()
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            calls.append(self.rfile.read(int(self.headers["Content-Length"])))
+            if phase == "stream":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"message":{"content":"partial"},"done":false}\n')
+            cancel.set()
+            self.connection.settimeout(3)
+            assert self.connection.recv(1) == b""
+            if phase == "silence":
+                finished.wait(5)
+                return
+            if phase == "wrong_reply":
+                self.send_response(499)
+                self.end_headers()
+                self.wfile.write(b'{"error":"unrelated request canceled"}')
+                return
+            if phase != "stream":
+                self.send_response(499 if phase == "load" else 500)
+                self.end_headers()
+            self.wfile.write(b'{"error":"request canceled"}\n' if phase == "load"
+                             else b'{"error":"context canceled"}\n')
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        finished = threading.Event()
+        model: Any = (allm if asynchronous else llm)(
+            "ollama:fixture", provider_kwargs={"base_url": f"http://127.0.0.1:{server.server_port}"},
+            retries=2, timeout=5,
+        )
+        events = []
+
+        async def run():
+            if phase == "stream":
+                async for event in model.astream("test", cancel_event=cancel):
+                    events.append(event)
+            else:
+                await model.json("test", schema={"type": "object"}, repair=2, cancel_event=cancel)
+
+        started = time.monotonic()
+        try:
+            with pytest.raises(RequestCancelled) as caught:
+                if asynchronous:
+                    asyncio.run(run())
+                elif phase == "stream":
+                    events.extend(model.stream("test", cancel_event=cancel))
+                else:
+                    model.json("test", schema={"type": "object"}, repair=2, cancel_event=cancel)
+            assert caught.value.termination_confirmed == (phase not in ("wrong_reply", "silence"))
+            if phase == "silence":
+                assert time.monotonic() - started < 3
+            assert caught.value.provider_execution_started
+            assert not caught.value.provider_execution_completed
+            assert len(calls) == 1
+            if phase == "stream":
+                assert [e.type for e in events] == ["text_delta"]
+        finally:
+            finished.set()
+            server.shutdown()
+            thread.join(2)

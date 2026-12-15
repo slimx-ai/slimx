@@ -7,12 +7,12 @@ from ._cancellation import cancellable_async_client
 import httpx
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..errors import ProviderError, ProviderTimeoutError, RequestCancelled
+from ..errors import ProviderTimeoutError, RequestCancelled
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
 from .base import Provider, ProviderCapabilities
-from .ollama import _validate_response_frame, _response_failure, _blocking_result, _payload, _stream_events, _timeout, _timeout_message
+from .ollama import _check_cancel_reply, _http_error, _validate_response_frame, _response_failure, _blocking_result, _payload, _stream_events, _timeout, _timeout_message
 
 
 class OllamaAsyncProvider(Provider):
@@ -60,15 +60,16 @@ class OllamaAsyncProvider(Provider):
         data: Dict[str, Any] = {}
 
         try:
-            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout))) as client:
+            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout)), allow_cancel_reply=url.startswith("http://")) as client:
                 async with client.stream("POST", url, json=payload) as response:
                     if response.status_code >= 400:
                         body = await _aread_response_text(response)
-                        raise ProviderError(f"Ollama error {response.status_code}: {body}")
+                        raise _http_error(req, response.status_code, body)
 
                     async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
                         _validate_response_frame(obj)
                         if obj.get("error"):
+                            _check_cancel_reply(req, obj)
                             raise _response_failure(obj, text_parts, raw_tool_calls)
                         data = obj
                         message = obj.get("message") or {}
@@ -103,15 +104,16 @@ class OllamaAsyncProvider(Provider):
         completion: Optional[Dict[str, Any]] = None
 
         try:
-            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout))) as client:
+            async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout)), allow_cancel_reply=url.startswith("http://")) as client:
                 async with client.stream("POST", url, json=payload) as response:
                     if response.status_code >= 400:
                         body = await _aread_response_text(response)
-                        raise ProviderError(f"Ollama error {response.status_code}: {body}")
+                        raise _http_error(req, response.status_code, body)
 
                     async for obj in aiter_ndjson(response.aiter_bytes(), strict=True):
                         _validate_response_frame(obj)
                         if obj.get("error"):
+                            _check_cancel_reply(req, obj)
                             raise _response_failure(obj)
                         for event in _stream_events(obj):
                             yield event

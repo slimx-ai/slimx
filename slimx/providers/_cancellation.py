@@ -2,8 +2,8 @@
 
 Clients here are owned by one provider call, never a shared connection pool. HTTPX's trace
 extension exposes that connection's socket before response headers arrive. Shutdown wakes a
-blocked synchronous read; closing an HTTPX client alone does not reliably do that. Async calls
-cancel their own task and let HTTPX unwind its transport. Neither path retries cancellation.
+blocked synchronous read. For servers that can acknowledge a stop on the same plain HTTP/1.1
+request, half-close the write side first and bound the read grace. Silence proves nothing.
 """
 from contextlib import contextmanager, asynccontextmanager
 import asyncio
@@ -25,8 +25,21 @@ def check_stream_cancelled(req, completed):
         raise RequestCancelled()
 
 
+_REPLY_GRACE = 1.5
+
+
+def _half_close(connection):
+    if connection is None:
+        return False
+    try:
+        connection.shutdown(socket.SHUT_WR)
+    except (AttributeError, OSError):
+        return False
+    return True
+
+
 @contextmanager
-def cancellable_client(req, client):
+def cancellable_client(req, client, *, allow_cancel_reply=False):
     event = getattr(req, "cancel_event", None)
     with client:
         if event is None:
@@ -37,6 +50,7 @@ def cancellable_client(req, client):
         lock = threading.Lock()
         connection = [None]
         dispatched = [False]
+        sent = threading.Event()
 
         def trace(name, info):
             with lock:
@@ -46,6 +60,8 @@ def cancellable_client(req, client):
                     if event.is_set():
                         raise RequestCancelled(dispatched=dispatched[0])
                     dispatched[0] = True
+                if name == "http11.send_request_body.complete":
+                    sent.set()
 
         def attach(request):
             check_cancelled(event)
@@ -53,14 +69,22 @@ def cancellable_client(req, client):
 
         def watch():
             while not stop.wait(0.05):
-                if event.is_set():
+                if not event.is_set():
+                    continue
+                with lock:
+                    drain = allow_cancel_reply and sent.is_set() and _half_close(connection[0])
+                if drain and stop.wait(_REPLY_GRACE):
+                    return
+                # Cancellation may race connect/TLS. Keep watching until cleanup.
+                while not stop.is_set():
                     with lock:
                         if connection[0] is not None:
                             try:
                                 connection[0].shutdown(socket.SHUT_RDWR)
                             except OSError:
                                 pass
-                    # Keep watching until cleanup: cancellation can race connect/TLS.
+                    stop.wait(0.05)
+                return
 
         client.event_hooks["request"].append(attach)
         worker = threading.Thread(target=watch, daemon=True, name="slimx-request-cancel")
@@ -78,7 +102,7 @@ def cancellable_client(req, client):
 
 
 @asynccontextmanager
-async def cancellable_async_client(req, client):
+async def cancellable_async_client(req, client, *, allow_cancel_reply=False):
     event = getattr(req, "cancel_event", None)
     async with client:
         if event is None:
@@ -88,12 +112,29 @@ async def cancellable_async_client(req, client):
         owner = asyncio.current_task()
         assert owner is not None
         interrupted = False
+        connection = None
+        sent = False
+
+        if allow_cancel_reply:
+            async def trace(name, info):
+                nonlocal connection, sent
+                if name.endswith("connect_tcp.complete"):
+                    connection = info["return_value"].get_extra_info("socket")
+                if name == "http11.send_request_body.complete":
+                    sent = True
+
+            async def attach(request):
+                request.extensions["trace"] = trace
+
+            client.event_hooks["request"].append(attach)
 
         async def watch():
             nonlocal interrupted
             while True:
                 await asyncio.sleep(0.05)
                 if event.is_set():
+                    if sent and _half_close(connection):
+                        await asyncio.sleep(_REPLY_GRACE)
                     interrupted = True
                     owner.cancel()
                     return
