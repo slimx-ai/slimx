@@ -299,6 +299,9 @@ class ResponsesStreamTranslator:
 
     def feed(self, obj: Dict[str, Any]) -> List[StreamEvent]:
         etype = obj.get("type") or ""
+        if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+            value = obj.get("delta")
+            return [StreamEvent.activity()] if isinstance(value, str) and value else []
         if etype == "response.output_text.delta":
             delta = obj.get("delta")
             if isinstance(delta, str) and delta:
@@ -315,10 +318,17 @@ class ResponsesStreamTranslator:
                     )
                 ]
             return []
+        # Terminal records can repeat the entire private reasoning item. Keep
+        # identity, status and usage while dropping its payload, including on failure.
+        response = obj.get("response")
+        if isinstance(response, dict):
+            for item in response.get("output") or []:
+                if isinstance(item, dict) and item.get("type") == "reasoning":
+                    for key in ("content", "summary", "encrypted_content"):
+                        item.pop(key, None)
         if etype in ("response.completed", "response.incomplete"):
             return self._finalize(obj.get("response") or {}, raw=obj)
         if etype in ("response.failed", "error"):
-            response = obj.get("response")
             usage = response.get("usage") if isinstance(response, dict) else None
             events = ([StreamEvent.usage_update(_responses_usage(usage), complete=True)]
                       if etype == "response.failed" and isinstance(usage, dict) else [])

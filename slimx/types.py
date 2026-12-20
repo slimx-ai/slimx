@@ -133,12 +133,13 @@ class ToolCall:
 # Streaming
 # -------------------------
 
-# Additive: the image_* events only appear from providers/models that support
-# hosted image generation (OpenAI Responses). Existing consumers that switch on
-# the original four types keep working — they simply never see the new ones.
+# Only text_delta contributes to an answer. Progress, usage, tools and images
+# are separate signals and none of them imply a successful completion.
 StreamEventType = Literal[
     "usage",
     "text_delta",
+    "thinking_delta",
+    "activity",
     "tool_call",
     "done",
     "error",
@@ -168,6 +169,19 @@ class StreamEvent:
     image_index: Optional[int] = None
     usage: Optional[Usage] = None
     usage_complete: bool = False
+
+    # Transient provider-designated display text only. Never part of text, repr or raw.
+    thinking: Optional[str] = field(default=None, repr=False)
+
+    @staticmethod
+    def thinking_delta(delta: str) -> "StreamEvent":
+        """Live display only. Do not log, store, or replay this event in a prompt."""
+        return StreamEvent(type="thinking_delta", thinking=delta)
+
+    @staticmethod
+    def activity() -> "StreamEvent":
+        """Observed provider work with no displayable content or terminal evidence."""
+        return StreamEvent(type="activity")
 
     @staticmethod
     def text_delta(delta: str, *, raw: Any = None) -> "StreamEvent":

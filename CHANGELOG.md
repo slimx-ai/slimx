@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync and async streams report live progress with `thinking_delta` for Ollama's native display channel and content-free `activity` for private provider signals. Only `text_delta` carries an answer. Marked Google thoughts stay out of answer text. Ollama keeps the observation flag on blocking calls and removes display text from raw frames.
+
 - A cancelled plain HTTP Ollama request now leaves its read side open for up to 1.5 seconds to receive a cancellation acknowledgement. Only a recognized reply on that request sets `RequestCancelled.termination_confirmed`. A silent disconnect or timeout still leaves termination unknown.
 
 - Blocking Ollama calls now expose terminal `stop` and `length` in `Result.finish_reason` for both sync and async clients. Other reasons remain available in `raw`.

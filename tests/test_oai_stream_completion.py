@@ -180,3 +180,24 @@ def test_cancellation_wins_buffered_parser_error(monkeypatch, asynchronous, tail
     assert "".join(event.text or "" for event in events) == "good"
     assert not any(event.type in {"done", "tool_call"} for event in events)
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_private_reasoning_only_signals_activity_even_on_a_finish_frame(monkeypatch, asynchronous):
+    body = stream_body(
+        {"choices": [{"delta": {"reasoning_content": "private"}}]},
+        {"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.text", "text": "private"}]}}]},
+        {"choices": [{"delta": {"reasoning_details": []}}]},
+        {"id": "reply", "choices": [{"delta": {"reasoning_content": "secret", "content": "ok"},
+                                     "finish_reason": "stop"}]},
+    )
+    mock_transport(monkeypatch, body)
+    model = (allm if asynchronous else llm)(
+        "oai:native-model", provider_kwargs={"base_url": "http://fixture.invalid/v1"},
+    )
+    events = []
+    consume(model, asynchronous, events)
+    assert [e.type for e in events] == ["activity", "activity", "activity", "text_delta", "done"]
+    assert all(e.thinking is None for e in events)
+    assert "".join(e.text or "" for e in events) == "ok"
+    assert "secret" not in repr(events) and "private" not in repr(events)

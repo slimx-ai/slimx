@@ -160,6 +160,8 @@ class GoogleProvider(Provider):
                     completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
                     if isinstance(data.get("usageMetadata"), dict):
                         yield StreamEvent.usage_update(_parse_usage(data), complete=completed)
+                    if _take_thoughts(data):
+                        yield StreamEvent.activity()
                     for text in _extract_text_parts(data):
                         yield StreamEvent.text_delta(text, raw=data)
 
@@ -425,7 +427,21 @@ def _google_schema(schema: Any) -> Any:
     return out
 
 
+def _take_thoughts(data: Dict[str, Any]) -> bool:
+    """Keep marked thought text out of answers and raw frames. Tool signatures stay intact."""
+    active = False
+    for candidate in data.get("candidates") or []:
+        content = (candidate or {}).get("content") or {}
+        for part in content.get("parts") or []:
+            if isinstance(part, dict) and part.get("thought") is True:
+                text = part.pop("text", None)
+                if isinstance(text, str) and text:
+                    active = True
+    return active
+
+
 def _parse_response(data: Dict[str, Any]) -> Result:
+    _take_thoughts(data)
     text = "".join(_extract_text_parts(data))
     tool_calls = _extract_tool_calls(data)
     usage = _parse_usage(data)

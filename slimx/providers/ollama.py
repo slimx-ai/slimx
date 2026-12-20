@@ -15,6 +15,7 @@ from ..messages import Message
 from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, ToolCall, Usage
 from ..utils.ndjson import NDJSONDecodeError, iter_ndjson
+from ._stream_progress import take_private_activity
 from .base import Provider, ProviderCapabilities
 from .options import OLLAMA_OPTIONS
 
@@ -65,6 +66,7 @@ class OllamaProvider(Provider):
         text_parts: List[str] = []
         raw_tool_calls: List[Dict[str, Any]] = []
         data: Dict[str, Any] = {}
+        thinking_observed = False
 
         try:
             with cancellable_client(req, httpx.Client(timeout=_timeout(timeout)), cancel_signal=signal) as client:
@@ -78,6 +80,9 @@ class OllamaProvider(Provider):
                         if obj.get("error"):
                             _check_cancel_reply(signal, obj)
                             raise _response_failure(obj, text_parts, raw_tool_calls)
+                        progress = _take_progress(obj)
+                        if progress is not None and progress.type == "thinking_delta":
+                            thinking_observed = True
                         data = obj
                         message = obj.get("message") or {}
                         chunk = message.get("content") or ""
@@ -103,7 +108,7 @@ class OllamaProvider(Provider):
             exc = RequestCancelled()
             exc.partial_result = Result(text="".join(text_parts), raw=data)
             raise exc
-        return _blocking_result(data, text_parts, raw_tool_calls)
+        return _blocking_result(data, text_parts, raw_tool_calls, thinking_observed=thinking_observed)
 
     def stream(
         self,
@@ -152,7 +157,7 @@ class OllamaProvider(Provider):
 # --------------------------------------------------------------------------
 
 def _blocking_result(
-    raw: Dict[str, Any], text: Sequence[str], calls: Sequence[Dict[str, Any]],
+    raw: Dict[str, Any], text: Sequence[str], calls: Sequence[Dict[str, Any]], *, thinking_observed: bool,
 ) -> Result:
     if raw.get("done") is not True:
         raise _response_failure(raw, text, calls)
@@ -160,10 +165,23 @@ def _blocking_result(
     return Result(
         text="".join(text),
         raw=raw,
+        trace={"thinking_observed": True} if thinking_observed else {},
         usage=Usage(prompt_tokens=raw.get("prompt_eval_count"), completion_tokens=raw.get("eval_count")),
         tool_calls=_parse_tool_calls(calls),
         finish_reason=reason if reason in ("stop", "length") else None,
     )
+
+
+def _take_progress(obj: Dict[str, Any]) -> Optional[StreamEvent]:
+    """Consume only Ollama's native display channel. Do not retain it in raw frames."""
+    message = obj.get("message") or {}
+    thinking = message.pop("thinking", None)
+    private_activity = take_private_activity(message)
+    if isinstance(thinking, str) and thinking:
+        return StreamEvent.thinking_delta(thinking)
+    if private_activity:
+        return StreamEvent.activity()
+    return None
 
 
 def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
@@ -176,6 +194,9 @@ def _stream_events(obj: Dict[str, Any]) -> List[StreamEvent]:
     """
     message = obj.get("message") or {}
     events: List[StreamEvent] = []
+    progress = _take_progress(obj)
+    if progress is not None:
+        events.append(progress)
     if obj.get("done") is True and (obj.get("prompt_eval_count") is not None or obj.get("eval_count") is not None):
         events.append(StreamEvent.usage_update(Usage(
             prompt_tokens=obj.get("prompt_eval_count"), completion_tokens=obj.get("eval_count")
@@ -312,6 +333,7 @@ def _validate_response_frame(obj: Dict[str, Any]) -> None:
 def _response_failure(
     raw: Dict[str, Any], text: Sequence[str] = (), calls: Sequence[Dict[str, Any]] = (),
 ) -> ProviderResponseError:
+    _take_progress(raw)
     reported = raw.get("error")
     return ProviderResponseError(
         f"Ollama error: {reported}" if reported else "Ollama response ended without a completion record.",
