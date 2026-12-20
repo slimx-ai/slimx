@@ -410,3 +410,58 @@ def test_incomplete_json_never_enters_a_repair_turn(monkeypatch):
     with pytest.raises(ProviderResponseError):
         llm("ollama:test").json("return JSON", schema=schema, repair=2)
     assert len(captured["calls"]) == 1
+
+
+@pytest.mark.parametrize("collect", [_stream_sync, _stream_async])
+def test_thinking_is_live_only_and_mixed_frames_keep_answer_and_receipt(monkeypatch, collect):
+    events = collect(monkeypatch, [
+        b'{"message":{"thinking":"live-only","content":""},"done":false}\n',
+        b'{"message":{"thinking":""}}\n',
+        b'{"message":{"thinking":" + more","content":"answer"},"done":true,'
+        b'"done_reason":"stop","eval_count":7}\n',
+    ])
+    assert [e.type for e in events] == [
+        "thinking_delta", "thinking_delta", "usage", "text_delta", "done",
+    ]
+    assert [e.thinking for e in events[:2]] == ["live-only", " + more"]
+    assert "".join(e.text or "" for e in events) == "answer"
+    assert all(e.raw is None for e in events[:2])
+    assert "live-only" not in repr(events) and " + more" not in repr(events)
+    assert events[2].usage.completion_tokens == 7
+    assert events[-1].raw == {
+        "message": {"content": "answer"}, "done": True, "done_reason": "stop", "eval_count": 7,
+    }
+
+
+@pytest.mark.parametrize("collect", [_stream_sync, _stream_async])
+def test_thinking_never_proves_completion_or_comes_from_embedded_tags(monkeypatch, collect):
+    with pytest.raises(ProviderResponseError) as caught:
+        collect(monkeypatch, [b'{"message":{"thinking":"live-only"}}\n'])
+    assert not caught.value.termination_confirmed
+    assert caught.value.partial_result.text == ""
+    with pytest.raises(ProviderResponseError) as caught:
+        collect(monkeypatch, [b'{"message":{"thinking":"live-only"},"error":"failed"}\n'])
+    assert caught.value.termination_confirmed
+    assert "live-only" not in repr(caught.value.partial_result.raw)
+    events = collect(monkeypatch, [
+        b'{"message":{"content":"<think>literal</think>","reasoning_content":"private","reasoning":"private"}}\n',
+        b'{"message":{"thinking":""},"done":true}\n',
+    ])
+    assert [e.type for e in events] == ["activity", "text_delta", "done"]
+    assert events[0].text is events[0].thinking is events[0].raw is None
+    assert events[1].text == "<think>literal</think>"
+    assert "private" not in repr(events)
+
+
+def test_blocking_calls_keep_only_the_fact_of_observed_thinking(monkeypatch):
+    client = _make_client([
+        b'{"message":{"thinking":"live-only"}}\n',
+        b'{"message":{"content":""},"done":true,"done_reason":"length"}\n',
+    ], {})
+    monkeypatch.setattr("httpx.Client", client)
+    monkeypatch.setattr("httpx.AsyncClient", client)
+    req = ChatRequest(model="m", messages=[Message.user("hi")])
+    for result in (OllamaProvider().chat(req), asyncio.run(OllamaAsyncProvider().achat(req))):
+        assert result.finish_reason == "length" and not result.text
+        assert result.trace.get("thinking_observed") is True
+        assert "live-only" not in repr(result.to_record().to_dict())

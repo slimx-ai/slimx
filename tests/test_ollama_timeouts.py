@@ -38,7 +38,7 @@ def stalling_server():
     calls: list = []
     entered = threading.Event()
     stop = threading.Event()
-    state = SimpleNamespace(stall_only_first=False)
+    state = SimpleNamespace(stall_only_first=False, frame=FRAME)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -52,7 +52,7 @@ def stalling_server():
             if state.stall_only_first and len(calls) > 1:
                 self.wfile.write(COMPLETE)
                 return
-            self.wfile.write(FRAME)
+            self.wfile.write(state.frame)
             self.wfile.flush()
             entered.set()
             # Stall until the client disconnects or the test tears the server down.
@@ -236,3 +236,20 @@ def test_connect_timeout_raises_typed_timeout(monkeypatch, operation, asynchrono
 
     _assert_typed_timeout(caught.value, operation, httpx.ConnectTimeout)
     assert events == []
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_stop_on_first_thinking_frame_does_not_retry_or_complete(stalling_server, asynchronous):
+    stalling_server.state.frame = b'{"message":{"thinking":"live"}}\n'
+    cancel = threading.Event()
+
+    class StopOnProgress(list):
+        def append(self, event):
+            super().append(event)
+            cancel.set()
+
+    events = StopOnProgress()
+    with pytest.raises(RequestCancelled):
+        _drive(stalling_server.base_url, "stream", asynchronous, events, timeout=CLIENT_TIMEOUT, cancel=cancel)
+    assert [event.type for event in events] == ["thinking_delta"]
+    assert len(stalling_server.calls) == 1

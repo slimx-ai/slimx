@@ -23,7 +23,7 @@ flowchart TD
     F --> G4["AnthropicProvider"]
     F --> G5["OllamaProvider"]
     D --> H["Normalized Result<br/>text, raw, usage, tool_calls, data, trace"]
-    D --> I["StreamEvent<br/>text_delta, tool_call, done, error"]
+    D --> I["StreamEvent<br/>answer, progress, tools, images, usage, completion"]
 ```
 
 The top-level `slimx` package is mostly a **lazy facade**. It exposes names like
@@ -76,7 +76,7 @@ classDiagram
       extra: Dict
     }
     class StreamEvent {
-      type: text_delta|tool_call|done|error
+      type: StreamEventType
       text: Optional[str]
       tool_call: Optional[ToolCall]
       error: Optional[str]
@@ -419,13 +419,13 @@ sequenceDiagram
     C-->>U: normalized events
 ```
 
-`StreamEvent` has four event types: `text_delta`, `tool_call`, `done`, and `error`.
+The [streaming contract](streaming.md) keeps live progress separate from the answer.
 OpenAI streaming uses SSE chunks and a `StreamToolAccumulator` to reassemble streamed
 tool-call deltas (keyed by `index`, since OpenAI sends the id only in the first delta)
 before emitting final tool-call events. Google streams SSE from
 `streamGenerateContent?alt=sse`, yielding text deltas and tool-call events as they
-arrive. Ollama streams NDJSON from `/api/chat` and yields `text_delta` events until
-`done`.
+arrive. Ollama streams NDJSON from `/api/chat` and can emit `thinking_delta` before `text_delta`.
+Only the terminal record confirms completion.
 
 ## 11. Capability declarations and conformance
 

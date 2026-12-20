@@ -195,6 +195,9 @@ class _StreamDecoder:
         if kind == "content_block_delta":
             delta = obj.get("delta") or {}
             dtype = delta.get("type")
+            if dtype == "thinking_delta":
+                value = delta.get("thinking")
+                return [StreamEvent.activity()] if isinstance(value, str) and value else []
             if dtype == "text_delta":
                 text = delta.get("text")
                 return [StreamEvent.text_delta(text, raw=obj)] if text else []

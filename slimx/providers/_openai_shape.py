@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from ..errors import ProviderAuthError, ProviderError, ProviderRateLimitError, ProviderResponseError
 from ..tooling import ToolSpec
 from ..types import GeneratedImage, Result, StreamEvent, ToolCall, Usage
+from ._stream_progress import take_private_activity
 
 
 def tools_payload(tools: Sequence[ToolSpec]) -> List[Dict[str, Any]]:
@@ -235,12 +236,20 @@ class ChatStreamState:
     def feed(self, obj: Any) -> List[StreamEvent]:
         if not isinstance(obj, dict):
             raise self.failure()
+        # A compatible server may send private reasoning alongside an answer or finish.
+        # Strip it before retaining even a partial frame. Never interpret answer text.
+        activity = False
+        choices = obj.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                delta = choice.get("delta") if isinstance(choice, dict) else None
+                if isinstance(delta, dict) and take_private_activity(delta):
+                    activity = True
         self.last_chunk = obj
         if obj.get("error"):
             # An error-shaped data frame alone is not aggregate termination
             # evidence, and must never be silently discarded as successful EOF.
             raise self.failure()
-        choices = obj.get("choices")
         if choices is not None and (not isinstance(choices, list)
                                     or any(not isinstance(choice, dict) for choice in choices)):
             raise self.failure()
@@ -256,7 +265,7 @@ class ChatStreamState:
                         self.completions[index] = obj
                     else:
                         self.completions.pop(index, None)
-        events: List[StreamEvent] = []
+        events: List[StreamEvent] = [StreamEvent.activity()] if activity else []
         if isinstance(obj.get("usage"), dict):
             self.usage = Usage.from_openai(obj["usage"])
             self.usage_chunk = obj if choices == [] else None

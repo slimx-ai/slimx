@@ -12,7 +12,7 @@ from ..tooling import ToolSpec
 from ..types import InspectedRequest, Result, StreamEvent, Usage
 from ..utils.ndjson import NDJSONDecodeError, aiter_ndjson
 from .base import Provider, ProviderCapabilities
-from .ollama import _check_cancel_reply, _http_error, _validate_response_frame, _response_failure, _blocking_result, _payload, _stream_events, _timeout, _timeout_message
+from .ollama import _check_cancel_reply, _http_error, _validate_response_frame, _response_failure, _blocking_result, _payload, _stream_events, _take_progress, _timeout, _timeout_message
 
 
 class OllamaAsyncProvider(Provider):
@@ -59,6 +59,7 @@ class OllamaAsyncProvider(Provider):
         text_parts: List[str] = []
         raw_tool_calls: List[Dict[str, Any]] = []
         data: Dict[str, Any] = {}
+        thinking_observed = False
 
         try:
             async with cancellable_async_client(req, httpx.AsyncClient(timeout=_timeout(timeout)), cancel_signal=signal) as client:
@@ -72,6 +73,9 @@ class OllamaAsyncProvider(Provider):
                         if obj.get("error"):
                             _check_cancel_reply(signal, obj)
                             raise _response_failure(obj, text_parts, raw_tool_calls)
+                        progress = _take_progress(obj)
+                        if progress is not None and progress.type == "thinking_delta":
+                            thinking_observed = True
                         data = obj
                         message = obj.get("message") or {}
                         chunk = message.get("content") or ""
@@ -97,7 +101,7 @@ class OllamaAsyncProvider(Provider):
             exc = RequestCancelled()
             exc.partial_result = Result(text="".join(text_parts), raw=data)
             raise exc
-        return _blocking_result(data, text_parts, raw_tool_calls)
+        return _blocking_result(data, text_parts, raw_tool_calls, thinking_observed=thinking_observed)
 
     async def astream(self, req, *, tools: Sequence[ToolSpec] = (), timeout=None):
         payload = _payload(req, stream=True, tools=tools)

@@ -45,7 +45,11 @@ A completed request returns:
 
 Streaming returns normalized events:
 
-* `text_delta`: incremental text
+* `text_delta` carries answer text
+* `thinking_delta` carries live-only `thinking` display text
+* `activity` signals provider progress without content
+* `usage` reports cumulative counters
+* `image_started`, `image_partial` and `image_completed` describe image output
 * `tool_call`: tool call event
 * `done`: end of stream
 * `error`: stream error
