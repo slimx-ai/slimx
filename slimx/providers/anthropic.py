@@ -345,7 +345,20 @@ def _parse_response(data: Dict[str, Any]) -> Result:
         cache_write_tokens=usage_data.get("cache_creation_input_tokens"),
         cache_read_tokens=usage_data.get("cache_read_input_tokens"),
     )
-    return Result(text=text, raw=data, usage=usage, tool_calls=tool_calls)
+    reason = data.get("stop_reason")
+    known = {
+        "end_turn": "stop",
+        "stop_sequence": "stop",
+        "max_tokens": "length",
+        "tool_use": "tool_calls",
+    }
+    return Result(
+        text=text,
+        raw=data,
+        usage=usage,
+        tool_calls=tool_calls,
+        finish_reason=known.get(reason) if isinstance(reason, str) else None,
+    )
 
 
 def _safe_json_loads(value: Any) -> Any:
