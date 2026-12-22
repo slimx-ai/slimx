@@ -446,6 +446,8 @@ def _parse_response(data: Dict[str, Any]) -> Result:
     tool_calls = _extract_tool_calls(data)
     usage = _parse_usage(data)
     images = _extract_images(data)
+    reason = _first_candidate(data).get("finishReason")
+    known = {"STOP": "stop", "MAX_TOKENS": "length"}
 
     return Result(
         text=text,
@@ -453,6 +455,7 @@ def _parse_response(data: Dict[str, Any]) -> Result:
         usage=usage,
         tool_calls=tool_calls,
         images=images,
+        finish_reason=known.get(reason) if isinstance(reason, str) else None,
     )
 
 
@@ -541,12 +544,14 @@ def _extract_tool_calls(data: Dict[str, Any]) -> list[ToolCall]:
     return calls
 
 
-def _candidate_parts(data: Dict[str, Any]) -> list[dict[str, Any]]:
-    candidates = data.get("candidates") or []
-    if not candidates:
-        return []
+def _first_candidate(data: Dict[str, Any]) -> dict[str, Any]:
+    """The returned content and its finish reason must come from the same candidate."""
+    candidates = data.get("candidates")
+    return (candidates[0] or {}) if candidates else {}
 
-    content = (candidates[0] or {}).get("content") or {}
+
+def _candidate_parts(data: Dict[str, Any]) -> list[dict[str, Any]]:
+    content = _first_candidate(data).get("content") or {}
     parts = content.get("parts") or []
 
     return [part for part in parts if isinstance(part, dict)]
