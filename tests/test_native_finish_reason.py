@@ -139,7 +139,7 @@ def test_google_stream_never_borrows_another_candidates_finish(monkeypatch, asyn
 @pytest.mark.parametrize("index, expected", [(None, "stop"), (1, "length")])
 def test_google_stream_correlates_same_frame_content(monkeypatch, asynchronous, index, expected):
     first = {"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}
-    second = {"finishReason": "MAX_TOKENS"}
+    second: dict[str, int | str] = {"finishReason": "MAX_TOKENS"}
     if index is not None:
         first.update(index=index, finishReason="MAX_TOKENS")
         second.update(index=0, finishReason="STOP")
