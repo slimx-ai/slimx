@@ -161,4 +161,5 @@ class GoogleAsyncProvider(Provider):
                         yield event
 
         check_stream_cancelled(req, decoder.completed)
-        yield decoder.done()
+        for event in decoder.finish():
+            yield event

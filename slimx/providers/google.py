@@ -158,7 +158,7 @@ class GoogleProvider(Provider):
                         yield event
 
         check_stream_cancelled(req, decoder.completed)
-        yield decoder.done()
+        yield from decoder.finish()
 
 
 class _StreamDecoder:
@@ -166,52 +166,61 @@ class _StreamDecoder:
 
     def __init__(self, expected: int) -> None:
         self._expected = expected
-        self._finished: set[int] = set()
         self._reasons: dict[int, Optional[str]] = {}
         self._returned: set[int] = set()
+        self._final_usage: Optional[Usage] = None
 
     @property
     def completed(self) -> bool:
         expected = self._expected
-        return (type(expected) is int and expected > 0
-                and sum(type(i) is int and 0 <= i < expected for i in self._finished) == expected)
+        return (
+            type(expected) is int and expected > 0
+            and sum(i < expected for i in self._reasons) == expected
+            and self._returned.issubset(self._reasons)
+        )
 
     def feed(self, data: Dict[str, Any]) -> Iterable[StreamEvent]:
         for position, candidate in enumerate(data.get("candidates", [])):
+            # Only the first candidate may omit its index and stand for zero.
+            index = candidate.get("index", 0 if position == 0 else None)
             reason = candidate.get("finishReason")
-            if not reason:
+            if type(index) is not int or index < 0 or not isinstance(reason, str) or not reason:
                 continue
-            index = candidate.get("index", 0)
-            self._finished.add(index)
-            # Other unindexed candidates cannot describe the first candidate's text.
-            if position and "index" not in candidate:
-                continue
-            if type(index) is int and self._reasons.get(index) != "length":
+            if self._reasons.get(index) != "length":
                 self._reasons[index] = _finish_reason(reason)
 
-        if isinstance(data.get("usageMetadata"), dict):
-            yield StreamEvent.usage_update(_parse_usage(data), complete=self.completed)
-        if _take_thoughts(data):
-            yield StreamEvent.activity()
+        activity = _take_thoughts(data)
         texts = _extract_text_parts(data)
         tools = _extract_tool_calls(data)
         if texts or tools:
             index = _first_candidate(data).get("index", 0)
-            if type(index) is int:
-                self._returned.add(index)
+            # An unidentifiable part cannot be settled by a different candidate.
+            self._returned.add(index if type(index) is int else -1)
+
+        if isinstance(data.get("usageMetadata"), dict):
+            usage = _parse_usage(data)
+            self._final_usage = usage if self.completed else None
+            yield StreamEvent.usage_update(usage)
+        if activity:
+            yield StreamEvent.activity()
         for text in texts:
             yield StreamEvent.text_delta(text, raw=data)
         for tool_call in tools:
             yield StreamEvent.tool(tool_call, raw=data)
 
-    def done(self) -> StreamEvent:
+    def finish(self) -> Iterable[StreamEvent]:
+        # A later frame can introduce another content index. Publish complete usage
+        # only once, when every emitted part is known to have a finish record.
         if not self.completed:
-            return StreamEvent.done()
-        # A duplicate stop cannot erase a cutoff on content we actually emitted.
-        reasons = {self._reasons.get(i) for i in self._returned or {0}}
+            yield StreamEvent.done()
+            return
+        if self._final_usage is not None:
+            yield StreamEvent.usage_update(self._final_usage, complete=True)
+        reasons = {self._reasons[i] for i in self._returned or {0}}
         if "length" in reasons:
-            return StreamEvent.done(finish_reason="length")
-        return StreamEvent.done(finish_reason=reasons.pop() if len(reasons) == 1 else None)
+            yield StreamEvent.done(finish_reason="length")
+        else:
+            yield StreamEvent.done(finish_reason=reasons.pop() if len(reasons) == 1 else None)
 
 
 def _model_path(model: str) -> str:

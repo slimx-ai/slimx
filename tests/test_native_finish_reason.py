@@ -1,11 +1,13 @@
 """Blocking and streamed generation must preserve explicit finish evidence, even for valid-looking text."""
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
 
 from slimx import Message
+from slimx.errors import RequestCancelled
 from slimx.low import ChatRequest
 from slimx.providers.anthropic import AnthropicProvider
 from slimx.providers.anthropic_async import AnthropicAsyncProvider
@@ -60,10 +62,15 @@ def test_google_blocked_prompt_has_no_finish_reason(monkeypatch):
     assert result.finish_reason is None and not result.text
 
 
-def _events(monkeypatch, asynchronous, provider, async_provider, frames, **extra):
+def _events(monkeypatch, asynchronous, provider, async_provider, frames, *, cancel=None, **extra):
     body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
-    request = ChatRequest(model="test", messages=[Message.user("Return JSON.")], extra=extra)
+    def respond(request):
+        if cancel is not None:
+            cancel.set()
+        return httpx.Response(200, text=body)
+
+    transport = httpx.MockTransport(respond)
+    request = ChatRequest(model="test", messages=[Message.user("Return JSON.")], extra=extra, cancel_event=cancel)
     with monkeypatch.context() as patched:
         if asynchronous:
             client = httpx.AsyncClient(transport=transport)
@@ -140,3 +147,56 @@ def test_google_stream_correlates_same_frame_content(monkeypatch, asynchronous, 
     events = _events(monkeypatch, asynchronous, GoogleProvider, GoogleAsyncProvider, frames)
     assert events[-1].finish_reason == expected
     assert sum(e.usage_complete for e in events) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", ["anonymous", "sparse", "two", "same", "late", "tool", "invalid"])
+def test_google_stream_requires_proof_for_every_returned_candidate(monkeypatch, asynchronous, case):
+    text = {"parts": [{"text": "{}"}]}
+    call = {"parts": [{"functionCall": {"name": "example", "args": {}}}]}
+    usage = {"usageMetadata": {"candidatesTokenCount": 1}}
+    start = {"candidates": [{"index": 0, "content": text}]}
+    stop = {"index": 0, "finishReason": "STOP"}
+    other = {"index": 1, "content": text}
+    unindexed = {"finishReason": "MAX_TOKENS"}
+    sparse = {"candidates": [{"index": 1, "finishReason": "STOP"}, unindexed]}
+    frames = {
+        "anonymous": [{"candidates": [start["candidates"][0], unindexed]}, usage],
+        "sparse": [start, sparse, usage],
+        "two": [start, sparse, usage],
+        "same": [{"candidates": [other, stop], **usage}],
+        "late": [{"candidates": [stop], **usage}, {"candidates": [other]}],
+        "tool": [{"candidates": [stop], **usage}, {"candidates": [{"index": 1, "content": call}]}],
+        "invalid": [{"candidates": [{"index": False, "content": text}, stop]}, usage],
+    }[case]
+    config = {"candidateCount": 2 if case == "two" else 1}
+    events = _events(monkeypatch, asynchronous, GoogleProvider, GoogleAsyncProvider, frames, generationConfig=config)
+    assert any(e.type in ("text_delta", "tool_call") for e in events)
+    assert any(e.usage and e.usage.completion_tokens == 1 for e in events)
+    assert not any(e.usage_complete for e in events)
+    assert events[-1].finish_reason is None
+    with pytest.raises(RequestCancelled):
+        _events(monkeypatch, asynchronous, GoogleProvider, GoogleAsyncProvider, frames,
+                cancel=threading.Event(), generationConfig=config)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_google_stream_finalizes_once_after_all_candidates(monkeypatch, asynchronous):
+    usage = {"usageMetadata": {"candidatesTokenCount": 2}}
+    stop = {"index": 0, "finishReason": "STOP"}
+    cutoff = {"index": 1, "finishReason": "MAX_TOKENS"}
+    frames = [
+        {"candidates": [stop], **usage},
+        {"candidates": [{"index": 1, "content": {"parts": [{"text": "{}"}]}}]},
+        {"candidates": [cutoff, stop], **usage},
+        {"candidates": [stop, cutoff], **usage},
+    ]
+    events = _events(monkeypatch, asynchronous, GoogleProvider, GoogleAsyncProvider, frames,
+                     cancel=threading.Event(), generationConfig={"candidateCount": 2})
+    assert events[0].usage and not events[0].usage_complete
+    assert sum(e.usage_complete for e in events) == 1
+    assert events[-1].finish_reason == "length"
+    # Usage before any terminal record alone cannot prove the final usage.
+    early = _events(monkeypatch, asynchronous, GoogleProvider, GoogleAsyncProvider,
+                    [usage, {"candidates": [stop]}])
+    assert not any(e.usage_complete for e in early)
