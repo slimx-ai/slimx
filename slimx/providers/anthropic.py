@@ -180,12 +180,12 @@ class _StreamDecoder:
         if isinstance(usage, dict):
             self._usage.update(usage)
             delta = obj.get("delta")
-            self._final_usage = (kind == "message_delta" and isinstance(delta, dict)
-                                 and isinstance(delta.get("stop_reason"), str)
+            reason = delta.get("stop_reason") if isinstance(delta, dict) else None
+            self._final_usage = (kind == "message_delta" and isinstance(reason, str)
                                  and type(usage.get("output_tokens")) is int
                                  and usage["output_tokens"] >= 0)
             if self._final_usage and self._reason != "length":
-                self._reason = _finish_reason(delta["stop_reason"])
+                self._reason = _finish_reason(reason)
             return [StreamEvent.usage_update(
                 _parse_response({"usage": self._usage}).usage, complete=False
             )]
