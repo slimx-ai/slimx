@@ -172,6 +172,8 @@ class StreamEvent:
 
     # Transient provider-designated display text only. Never part of text, repr or raw.
     thinking: Optional[str] = field(default=None, repr=False)
+    # A normalized reason on done describes the result, never proof of completion.
+    finish_reason: Optional[str] = None
 
     @staticmethod
     def thinking_delta(delta: str) -> "StreamEvent":
@@ -192,8 +194,8 @@ class StreamEvent:
         return StreamEvent(type="tool_call", tool_call=call, raw=raw)
 
     @staticmethod
-    def done(*, raw: Any = None) -> "StreamEvent":
-        return StreamEvent(type="done", raw=raw)
+    def done(*, raw: Any = None, finish_reason: Optional[str] = None) -> "StreamEvent":
+        return StreamEvent(type="done", raw=raw, finish_reason=finish_reason)
 
     @staticmethod
     def usage_update(usage: Usage, *, complete: bool = False) -> "StreamEvent":
@@ -353,7 +355,7 @@ class Result:
     # A compact snapshot of the originating request, attached by the Client so a
     # Result is self-describing (used by `to_record()`). None for raw provider calls.
     request: Optional[Dict[str, Any]] = None
-    # Known provider finish reason, when available on a non-streaming response.
+    # Known provider finish reason, when available.
     finish_reason: Optional[str] = None
 
     @property

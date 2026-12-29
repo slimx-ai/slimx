@@ -135,9 +135,7 @@ class GoogleProvider(Provider):
     ) -> Iterable[StreamEvent]:
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
-        completed = False
-        finished = set()
-        expected = payload.get("generationConfig", {}).get("candidateCount", 1)
+        decoder = _StreamDecoder(payload.get("generationConfig", {}).get("candidateCount", 1))
 
         with cancellable_client(req, httpx.Client(timeout=timeout if timeout is not None else 30.0)) as client:
             with client.stream("POST", url, headers=self._headers(), json=payload) as response:
@@ -156,20 +154,64 @@ class GoogleProvider(Provider):
                     except Exception:
                         continue
 
-                    finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
-                    completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
-                    if isinstance(data.get("usageMetadata"), dict):
-                        yield StreamEvent.usage_update(_parse_usage(data), complete=completed)
-                    if _take_thoughts(data):
-                        yield StreamEvent.activity()
-                    for text in _extract_text_parts(data):
-                        yield StreamEvent.text_delta(text, raw=data)
+                    for event in decoder.feed(data):
+                        yield event
 
-                    for tool_call in _extract_tool_calls(data):
-                        yield StreamEvent.tool(tool_call, raw=data)
+        check_stream_cancelled(req, decoder.completed)
+        yield decoder.done()
 
-        check_stream_cancelled(req, completed)
-        yield StreamEvent.done()
+
+class _StreamDecoder:
+    """Track finish records by candidate even when they arrive separately from text."""
+
+    def __init__(self, expected: int) -> None:
+        self._expected = expected
+        self._finished: set[int] = set()
+        self._reasons: dict[int, Optional[str]] = {}
+        self._returned: set[int] = set()
+
+    @property
+    def completed(self) -> bool:
+        expected = self._expected
+        return (type(expected) is int and expected > 0
+                and sum(type(i) is int and 0 <= i < expected for i in self._finished) == expected)
+
+    def feed(self, data: Dict[str, Any]) -> Iterable[StreamEvent]:
+        for position, candidate in enumerate(data.get("candidates", [])):
+            reason = candidate.get("finishReason")
+            if not reason:
+                continue
+            index = candidate.get("index", 0)
+            self._finished.add(index)
+            # Other unindexed candidates cannot describe the first candidate's text.
+            if position and "index" not in candidate:
+                continue
+            if type(index) is int and self._reasons.get(index) != "length":
+                self._reasons[index] = _finish_reason(reason)
+
+        if isinstance(data.get("usageMetadata"), dict):
+            yield StreamEvent.usage_update(_parse_usage(data), complete=self.completed)
+        if _take_thoughts(data):
+            yield StreamEvent.activity()
+        texts = _extract_text_parts(data)
+        tools = _extract_tool_calls(data)
+        if texts or tools:
+            index = _first_candidate(data).get("index", 0)
+            if type(index) is int:
+                self._returned.add(index)
+        for text in texts:
+            yield StreamEvent.text_delta(text, raw=data)
+        for tool_call in tools:
+            yield StreamEvent.tool(tool_call, raw=data)
+
+    def done(self) -> StreamEvent:
+        if not self.completed:
+            return StreamEvent.done()
+        # A duplicate stop cannot erase a cutoff on content we actually emitted.
+        reasons = {self._reasons.get(i) for i in self._returned or {0}}
+        if "length" in reasons:
+            return StreamEvent.done(finish_reason="length")
+        return StreamEvent.done(finish_reason=reasons.pop() if len(reasons) == 1 else None)
 
 
 def _model_path(model: str) -> str:
@@ -440,22 +482,24 @@ def _take_thoughts(data: Dict[str, Any]) -> bool:
     return active
 
 
+def _finish_reason(reason: Any) -> Optional[str]:
+    known = {"STOP": "stop", "MAX_TOKENS": "length"}
+    return known.get(reason) if isinstance(reason, str) else None
+
+
 def _parse_response(data: Dict[str, Any]) -> Result:
     _take_thoughts(data)
     text = "".join(_extract_text_parts(data))
     tool_calls = _extract_tool_calls(data)
     usage = _parse_usage(data)
     images = _extract_images(data)
-    reason = _first_candidate(data).get("finishReason")
-    known = {"STOP": "stop", "MAX_TOKENS": "length"}
-
     return Result(
         text=text,
         raw=data,
         usage=usage,
         tool_calls=tool_calls,
         images=images,
-        finish_reason=known.get(reason) if isinstance(reason, str) else None,
+        finish_reason=_finish_reason(_first_candidate(data).get("finishReason")),
     )
 
 

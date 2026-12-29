@@ -114,7 +114,7 @@ class AnthropicProvider(Provider):
                         completed = True
                         break
         check_stream_cancelled(req, completed)
-        yield StreamEvent.done()
+        yield decoder.done(completed)
 
 
 # --------------------------------------------------------------------------
@@ -166,6 +166,10 @@ class _StreamDecoder:
         self._tool_blocks: Dict[Any, Dict[str, Any]] = {}
         self._usage: Dict[str, Any] = {}
         self._final_usage = False
+        self._reason: Optional[str] = None
+
+    def done(self, completed: bool) -> StreamEvent:
+        return StreamEvent.done(finish_reason=self._reason if completed and self._final_usage else None)
 
     def feed(self, obj: Dict[str, Any]) -> List[StreamEvent]:
         kind = obj.get("type")
@@ -180,6 +184,8 @@ class _StreamDecoder:
                                  and isinstance(delta.get("stop_reason"), str)
                                  and type(usage.get("output_tokens")) is int
                                  and usage["output_tokens"] >= 0)
+            if self._final_usage and self._reason != "length":
+                self._reason = _finish_reason(delta["stop_reason"])
             return [StreamEvent.usage_update(
                 _parse_response({"usage": self._usage}).usage, complete=False
             )]
@@ -325,6 +331,16 @@ def _messages_to_anthropic(
     return system, out
 
 
+def _finish_reason(reason: Any) -> Optional[str]:
+    known = {
+        "end_turn": "stop",
+        "stop_sequence": "stop",
+        "max_tokens": "length",
+        "tool_use": "tool_calls",
+    }
+    return known.get(reason) if isinstance(reason, str) else None
+
+
 def _parse_response(data: Dict[str, Any]) -> Result:
     blocks = data.get("content") or []
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
@@ -345,19 +361,12 @@ def _parse_response(data: Dict[str, Any]) -> Result:
         cache_write_tokens=usage_data.get("cache_creation_input_tokens"),
         cache_read_tokens=usage_data.get("cache_read_input_tokens"),
     )
-    reason = data.get("stop_reason")
-    known = {
-        "end_turn": "stop",
-        "stop_sequence": "stop",
-        "max_tokens": "length",
-        "tool_use": "tool_calls",
-    }
     return Result(
         text=text,
         raw=data,
         usage=usage,
         tool_calls=tool_calls,
-        finish_reason=known.get(reason) if isinstance(reason, str) else None,
+        finish_reason=_finish_reason(data.get("stop_reason")),
     )
 
 

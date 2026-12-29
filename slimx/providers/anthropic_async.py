@@ -11,7 +11,7 @@ import httpx
 
 from ..errors import ProviderAuthError
 from ..tooling import ToolSpec
-from ..types import InspectedRequest, Result, StreamEvent, redact_headers
+from ..types import InspectedRequest, Result, redact_headers
 from ..utils.sse_async import aiter_sse_data
 from .anthropic import (
     DEFAULT_ANTHROPIC_BASE_URL,
@@ -112,4 +112,4 @@ class AnthropicAsyncProvider(Provider):
                         completed = True
                         break
         check_stream_cancelled(req, completed)
-        yield StreamEvent.done()
+        yield decoder.done(completed)

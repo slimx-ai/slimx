@@ -13,18 +13,15 @@ from ..errors import ProviderAuthError
 from ..low.types import ChatRequest, ImageRequest
 from ..messages import Message
 from ..tooling import ToolSpec
-from ..types import InspectedRequest, Result, StreamEvent, redact_headers
+from ..types import InspectedRequest, Result, redact_headers
 from ..utils.sse_async import aiter_sse_data
 from .base import Provider, ProviderCapabilities
 from .google import (
     DEFAULT_GOOGLE_BASE_URL,
-    _extract_text_parts,
-    _extract_tool_calls,
+    _StreamDecoder,
     _model_path,
     _parse_response,
-    _parse_usage,
     _payload,
-    _take_thoughts,
     _raise_for_status,
 )
 
@@ -141,9 +138,7 @@ class GoogleAsyncProvider(Provider):
     ):
         payload = _payload(req, tools=tools)
         url = f"{self.base_url}/{_model_path(req.model)}:streamGenerateContent?alt=sse"
-        completed = False
-        finished = set()
-        expected = payload.get("generationConfig", {}).get("candidateCount", 1)
+        decoder = _StreamDecoder(payload.get("generationConfig", {}).get("candidateCount", 1))
 
         async with cancellable_async_client(req, httpx.AsyncClient(timeout=timeout if timeout is not None else 30.0)) as client:
             async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
@@ -162,17 +157,8 @@ class GoogleAsyncProvider(Provider):
                     except Exception:
                         continue
 
-                    finished.update(c.get("index", 0) for c in data.get("candidates", []) if c.get("finishReason"))
-                    completed = type(expected) is int and expected > 0 and sum(type(i) is int and 0 <= i < expected for i in finished) == expected
-                    if isinstance(data.get("usageMetadata"), dict):
-                        yield StreamEvent.usage_update(_parse_usage(data), complete=completed)
-                    if _take_thoughts(data):
-                        yield StreamEvent.activity()
-                    for text in _extract_text_parts(data):
-                        yield StreamEvent.text_delta(text, raw=data)
+                    for event in decoder.feed(data):
+                        yield event
 
-                    for tool_call in _extract_tool_calls(data):
-                        yield StreamEvent.tool(tool_call, raw=data)
-
-        check_stream_cancelled(req, completed)
-        yield StreamEvent.done()
+        check_stream_cancelled(req, decoder.completed)
+        yield decoder.done()
