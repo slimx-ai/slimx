@@ -1,9 +1,7 @@
 # SlimX Architecture
 
-> Reflects `v0.7.2`. SlimX is a tiny, inspectable Python library for LLM calls with
-> separated high-level and low-level APIs, multi-provider support, streaming, tools,
-> and structured output. The high-level API targets "1-minute productivity"; the
-> low-level API exposes explicit systems-builder primitives.
+Use the high-level API for common calls. The low-level client gives you direct control
+over requests, responses and streaming.
 
 The diagrams below render natively on GitHub. On the documentation site they render
 via the `pymdownx.superfences` mermaid fence configured in `mkdocs.yml`.
@@ -344,10 +342,9 @@ maintain Anthropic's required user/assistant alternation.
 
 ### Ollama
 
-Ollama uses the native `/api/chat` endpoint. Its `_payload()` maps SlimX messages into
-Ollama messages, sets `"stream"`, and maps `temperature` and `max_tokens` into Ollama
-`options`, specifically `num_predict`. The native provider declares streaming support
-but not tools or structured output.
+Ollama uses `/api/chat`. The adapter sends tool definitions and maps JSON output to
+`format: "json"`. Model support varies. Temperature and the output limit (`num_predict`)
+travel in `options`.
 
 ## 8. Tooling model
 
@@ -433,19 +430,10 @@ Each provider declares what it supports using `ProviderCapabilities`. Providers 
 claim capabilities they do not implement, and the conformance suite enforces this: a
 provider is only exercised for a capability it declares.
 
-| Provider         | Tools | Structured output | Streaming |     Async |
-| ---------------- | ----: | ----------------: | --------: | --------: |
-| `openai` / `oai` |   Yes |               Yes |       Yes |       Yes |
-| `google`         |   Yes |               Yes |       Yes |       Yes |
-| `anthropic`      |   Yes |                No |   wrapper | chat only |
-| `ollama`         |    No |                No |       Yes |       Yes |
-
-Anthropic chat and tool calling are fully supported. Native token streaming is not yet
-implemented; the sync `stream()` is a compatibility wrapper that emits the full result
-as a single `text_delta` followed by `done`. The async provider declares
-`async_streaming=False` for the same reason — `astream` exists only as the same
-emulated wrapper, so streaming code still works against Anthropic without
-special-casing.
+See [provider capabilities](provider-capabilities.md) for sync and async support.
+Anthropic streams text and tool calls natively. Only `text_delta` contributes to the
+answer. Check the [terminal event](streaming.md) and any available finish reason
+before treating a response as complete.
 
 ## 12. How data flows end-to-end
 
