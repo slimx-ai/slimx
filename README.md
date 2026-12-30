@@ -65,9 +65,8 @@ best = parallel(
 print(best("Explain SlimX in one line.").text)
 ```
 
-> Going deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md) is a diagram-driven tour of the
-> runtime; [`DEVELOPMENT.md`](DEVELOPMENT.md) is the engineering charter and Provider
-> Contract.
+> [Follow a request through SlimX](docs/concepts/architecture.md) or read the
+> [engineering charter and provider contract](DEVELOPMENT.md).
 
 ---
 

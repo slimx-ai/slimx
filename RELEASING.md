@@ -1,7 +1,7 @@
 # Releasing SlimX
 
-A short, repeatable checklist so every release is consistent. SlimX uses semantic
-versioning under `0.x` (minor = features/behavior changes, patch = fixes).
+Choose a version for the reviewed changes and record compatibility and migration notes
+in the changelog. Use the exact source commit to identify a build.
 
 ## Version lives in two places
 
@@ -11,41 +11,53 @@ there's nothing to bump there):
 1. `pyproject.toml` → `version = "X.Y.Z"`
 2. `slimx/__init__.py` → `__version__ = "X.Y.Z"`
 
-## Checklist
+## Prepare the change
+
+Update both version fields, add a dated changelog entry and refresh `uv.lock` with
+`uv lock`. Commit the reviewed files on a branch. Run the tests and integrate the
+change through review.
+
+## Verify the approved commit
+
+Start from a clean checkout of the approved commit. Set `VERSION` to the reviewed
+version without the `v` prefix and `RELEASE_COMMIT` to the full approved SHA.
 
 ```bash
-# 1. Bump the two version locations above to X.Y.Z, and add a dated CHANGELOG entry.
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+test -z "$(git status --porcelain)"
+test ! -e dist
+uv sync --locked --extra dev
+uv run --locked --extra dev python -c 'from importlib.metadata import version; import slimx,sys; assert version("slimx") == slimx.__version__ == sys.argv[1]' "$VERSION"
+uv run --locked --extra dev ruff check .
+uv run --locked --extra dev pyright
+uv run --locked --extra dev pytest -q
+uv run --locked --extra dev python -m build
+uv run --locked --extra dev twine check dist/*
+```
 
-# 2. Refresh the lockfile so it pins the new version.
-uv lock
+## Publish the verified build
 
-# 3. Validate (everything must pass).
-uv run ruff check .
-uv run pyright            # runs over the whole repo, tests included
-uv run pytest -q
-uv run python -m build    # confirms the package builds
+Continue in the same shell after approval. If any step fails, stop and inspect the
+local and remote identities before retrying.
 
-# 4. Commit the release.
-git add -A
-git commit -m "release: vX.Y.Z"
-
-# 5. Tag it (annotated) and push commit + tag.
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin main --follow-tags
-
-# 6. Publish to PyPI.
-rm -rf dist
-uv run python -m build
-uv run twine upload dist/*
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+tag="v$VERSION"
+git tag -a "$tag" -m "$tag" "$RELEASE_COMMIT"
+git push origin "refs/tags/$tag"
+remote_commit=$(git ls-remote --exit-code origin "refs/tags/$tag^{}" | cut -f1)
+test "$remote_commit" = "$RELEASE_COMMIT"
+uv run --locked --extra dev twine upload dist/*
 ```
 
 ## Notes
 
 - **Run `pyright` over the whole repo**, not just `slimx/` — CI checks the tests too.
-- **Tag every release.** Tags are what make a "release" real; a commit message that
-  merely says "release: vX.Y.Z" without a matching tag is just a label. Current tags:
-  `v0.4.1`, `v0.5.0`, `v0.6.0`. The `0.7.x` line shipped without tags — consider
-  back-tagging the relevant commits, or simply tag from the next release forward.
+- **Tag each release once.** Check `git tag --list 'v*'` before choosing a version.
+  Never move a published tag or reuse a version for different bytes. A stack tag records
+  which source a downstream product used. It does not publish a SlimX package.
 - **Docs site.** If the change touches `docs/`, publish with `uv run mkdocs gh-deploy`
   (or let the docs workflow handle it). Mermaid diagrams render via the
   `pymdownx.superfences` config in `mkdocs.yml`.
